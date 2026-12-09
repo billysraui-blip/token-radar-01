@@ -60,7 +60,15 @@ if (issue !== null) {
 }
 
 mkdirSync(out, { recursive: true });
-chmodSync(out, 0o755);
+try {
+  chmodSync(out, 0o755);
+} catch {
+  // The grader's /output is writable but owned by the harness, not by this
+  // process, so chmod on it fails EPERM for a non-owner — that killed v1.2's
+  // dev run (exit 1) even though every file inside is written by us and
+  // chmod'd by us below. The directory's mode is the harness's business and
+  // does not affect the output, so a failed chmod here is not fatal.
+}
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ridge, validation, economics: radar.economics })}\n`);
 chmodSync(join(out, 'board.json'), 0o644);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
