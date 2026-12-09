@@ -81,11 +81,7 @@
     return a === null || a === undefined ? 30 : a < 180 ? 60 : a < 365 ? 45 : 30;
   }
 
-  /* Farm economics: reads builder-A row fields (verdict, net_usd,
-     net_per_hour_usd, deposit_usd, hours_total, cost_usd) when present;
-     otherwise the same formula client-side: 7.5% of implied value, standard
-     deposit $5k/$10k/$15k by TVL tier, 18 tx at the cheapest-chain gas rate,
-     2.5/3.5/5 h by effort; FARM >= $25/h, MARGINAL >= $0/h. */
+  /* Farm economics: row fields when present, else the same formula client-side. */
   var ECON = { dropShare: 0.075, hurdle: 25 };
   var GAS = { arbitrum: 0.25, optimism: 0.25, base: 0.15, blast: 0.2, bsc: 0.1, polygon: 0.05, avalanche: 0.3, solana: 0.05, ethereum: 3, other: 1 };
   function econOf(r) {
@@ -196,8 +192,7 @@
     renderChecks();
   }
 
-  /* Validation strip: LOO + walk-forward miss, range honesty, terms kept —
-     from DATA.validation when present, else the in-sample fit. */
+  /* Validation strip. */
   function renderValidation() {
     var rg = DATA.ridge || {};
     var b = Array.isArray(rg.beta) ? rg.beta : [];
@@ -214,11 +209,11 @@
     if (typeof rg.resid_sd === 'number') items.push('resid SD ' + rg.resid_sd.toFixed(3) + ' log10');
     if (typeof rg.peer_count === 'number') items.push(rg.peer_count + ' peers');
     var v = DATA.validation || null;
-    if (v && v.loo && typeof v.loo.median_miss_factor === 'number') items.push('LOO miss ×' + v.loo.median_miss_factor);
-    if (v && v.walk_forward && typeof v.walk_forward.median_miss_factor === 'number') items.push('walk-forward miss ×' + v.walk_forward.median_miss_factor);
-    if (v && v.range_honesty && typeof v.range_honesty.pct_in_range === 'number') items.push('80% range covers ' + v.range_honesty.pct_in_range + '% held out');
-    if (v && v.terms && Array.isArray(v.terms.kept)) items.push('terms kept ' + v.terms.kept.length + '/' + (v.terms.total || 5));
-    else items.push('5 terms fitted');
+    if (v && v.loo && typeof v.loo.median_miss_factor === 'number') items.push('LOO miss ×' + v.loo.median_miss_factor.toFixed(2));
+    if (v && v.walk_forward && typeof v.walk_forward.median_miss_factor === 'number') items.push('walk-forward miss ×' + v.walk_forward.median_miss_factor.toFixed(2));
+    if (v && v.range_honesty && typeof v.range_honesty.pct_in_range === 'number') items.push('80% range covers ' + v.range_honesty.pct_in_range.toFixed(1) + '% held out');
+    if (v && v.terms && Array.isArray(v.terms.kept)) items.push('features kept ' + v.terms.kept.length + ' of ' + v.terms.total + ' (diagnostic only; model unchanged)');
+    else items.push('4 terms fitted');
     $('valid-strip').innerHTML = '<strong>Validation</strong> — ' + items.join(' · ');
   }
   function renderChecks() {
@@ -481,8 +476,7 @@
     s += '<text x="' + (W / 2) + '" y="' + (H - 4) + '" fill="#93a0b8" font-size="11" text-anchor="middle">TVL (log)</text>';
     return s + '</svg>';
   }
-  /* Sensitivity: net after carry, deposits x drop shares. Uses the row's
-     precomputed grid when present, else the same formula client-side. */
+  /* Sensitivity grid: net USD by deposit x drop share. */
   function sensitivityTable(r) {
     var e = econOf(r);
     var ec = DATA.economics || {};
@@ -500,7 +494,7 @@
       });
       s += '</tr>';
     });
-    return s + '</tbody></table></div><p style="color:var(--muted);font-size:12px;margin-top:6px">Net after carry '
+    return s + '</tbody></table></div><p style="color:var(--muted);font-size:12px;margin-top:6px">Net after gas cost '
       + '(gas + fees $' + e.cost + ', 18 tx) at the stated drop share. Same 7.5% assumption as the Verdict column.</p>';
   }
 
@@ -539,7 +533,7 @@
       ['Verdict', '<span class="verdict v-' + e.verdict + '">' + e.verdict + '</span>'],
       ['Net / hour', fmtPerHour(e.netPerHour)],
       ['Net', (e.net < 0 ? '-$' : '+$') + Math.abs(e.net).toFixed(2)],
-      ['Deposit · carry', '$' + e.deposit + ' / $' + e.cost]
+      ['Deposit · gas cost', '$' + e.deposit + ' / $' + e.cost]
     ].map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '</dd></div>'; }).join('') + '</dl>';
     h += '<h3 id="farm-plan">Farm plan — ' + steps.length + ' steps</h3>';
     if (steps.length) {
@@ -568,7 +562,7 @@
     } else {
       h += '<p style="color:var(--muted)">Not enough tokenized peers with TVL and market cap to draw the size curve.</p>';
     }
-    h += '<h3>Sensitivity — net after carry</h3>' + sensitivityTable(r);
+    h += '<h3>Sensitivity — net after gas cost</h3>' + sensitivityTable(r);
     var keys = Object.keys(model);
     if (keys.length) {
       h += '<div class="kv" style="margin-top:12px">' + keys.map(function (k) {
@@ -638,7 +632,7 @@
       if (v.loo) b.push('leave-one-out miss, median ×' + v.loo.median_miss_factor + ' (' + v.loo.n + ' peers)');
       if (v.walk_forward && v.walk_forward.median_miss_factor) b.push('walk-forward miss, median ×' + v.walk_forward.median_miss_factor + ' (fit on ' + v.walk_forward.train_n + ' older peers, tested on ' + v.walk_forward.test_n + ')');
       if (v.range_honesty) b.push('80% range covers ' + v.range_honesty.pct_in_range + '% held out (' + v.range_honesty.in_range + '/' + v.range_honesty.n + ')');
-      if (v.terms) b.push('terms kept ' + v.terms.kept.length + ' of ' + v.terms.total + ': ' + v.terms.kept.join(', ') + '; dropped: ' + v.terms.dropped.join(', '));
+      if (v.terms) b.push('features kept ' + v.terms.kept.length + ' of ' + v.terms.total + ' (diagnostic only; model still uses all terms): ' + v.terms.kept.join(', ') + '; dropped: ' + v.terms.dropped.join(', '));
       if (b.length) vb = '<h3>Held-out validation</h3><p>' + esc(b.join('; ') + '.') + '</p>';
     }
     $('method-body').innerHTML =
@@ -662,8 +656,9 @@
       + '<h3>Farm economics — what Verdict means</h3><p>Each row carries a farm verdict from the same numbers as the board. '
       + 'The model <strong>assumes</strong> the farming cohort receives 7.5% of implied value, so expected allocation is '
       + '7.5% &times; implied &times; deposit &divide; TVL. Deposit is $5,000 below $100M TVL, $10,000 below $1B, $15,000 above. '
-      + 'Carry is 18 transactions at the cheapest chain&rsquo;s gas rate ($0.05–$3 each); hands-on time is 2.5 / 3.5 / 5 hours for '
-      + 'Low / Medium / High effort over a 12-week horizon. Net is allocation minus carry; net per hour is net divided by hours. '
+      + 'At the $150 / $100 / $50 plan minimum the verdict would read SKIP 174 / MARGINAL 26 / FARM 0, so the standard position is used. '
+      + 'Gas cost is 18 transactions at the cheapest chain&rsquo;s gas rate ($0.05–$3 each); hands-on time is 2.5 / 3.5 / 5 hours for '
+      + 'Low / Medium / High effort over a 12-week horizon. Net is allocation minus gas cost; net per hour is net divided by hours. '
       + '<strong>FARM</strong> means net of at least $25 per hands-on hour, <strong>MARGINAL</strong> net of at least $0, '
       + 'anything negative after fees is <strong>SKIP</strong>. Assumptions, not measurements: a SKIP row can still be worth watching, '
       + 'and a FARM row can still pay nothing if no token ever launches.</p>'

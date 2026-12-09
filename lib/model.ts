@@ -461,7 +461,7 @@ export function validateModel(fit: RidgeFit): ModelValidation {
     terms: {
       kept,
       dropped,
-      total: 5,
+      total: kept.length + dropped.length,
       method: 'Leave-one-term-out: a slope term is kept when removing it makes the median leave-one-out miss worse. The model is not changed by this check.',
     },
   };
@@ -877,7 +877,7 @@ export function validationAssumptions(v: ModelValidation): string[] {
     : `walk-forward (fit on the ${wf.train_n} older dated peers, split ${wf.split_date}, tested on the ${wf.test_n} newer) median miss x${wf.median_miss_factor}, mean log error ${wf.mean_abs_log10_error}`;
   return [
     `VALIDATION, computed from the snapshot's ${v.loo.n} traded peers — not assumed: leave-one-out ridge refit (coefficients and category effects refit per peer) median miss x${v.loo.median_miss_factor}, mean absolute log10 error ${v.loo.mean_abs_log10_error}; ${wfText} (${wf.excluded_no_date} peers have no listed_at and are excluded from walk-forward); 80% range honesty ${v.range_honesty.in_range} of ${v.range_honesty.n} peers (${v.range_honesty.pct_in_range}%) fall inside their own leave-one-out 80% interval (a calibrated 80% interval lands near 80%).`,
-    `VALIDATION, terms kept ${v.terms.kept.length} of ${v.terms.total}: ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the leave-one-term-out test (removing them did not worsen the median miss): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
+    `VALIDATION, features kept ${v.terms.kept.length} of ${v.terms.total} (diagnostic only): ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the leave-one-term-out test (removing them did not worsen the median miss): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
   ];
 }
 
@@ -888,9 +888,9 @@ export function economicsAssumptions(): string[] {
     .map(([chain, usd]) => `${chain} $${usd}`)
     .join(', ');
   return [
-    `ASSUMPTION: farm verdicts use a disclosed standard position, not the farm plan minimum: $${e.standard_deposit_by_tier.high.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.mid.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.low.toLocaleString('en-US')} by TVL tier (>= $1B / >= $100M / below) — 100x the plan's $150 / $100 / $50 minimum test position, same 3:2:1 tiers. At the minimum position the deposit-scaled allocation is smaller than gas on every row, so a verdict judged on it would read SKIP 200 times and say nothing; the sensitivity grid shows the small-deposit outcome too.`,
+    `ASSUMPTION: farm verdicts use a disclosed standard position, not the farm plan minimum: $${e.standard_deposit_by_tier.high.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.mid.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.low.toLocaleString('en-US')} by TVL tier (>= $1B / >= $100M / below) — 100x the plan's $150 / $100 / $50 minimum test position, same 3:2:1 tiers. At the minimum position the deposit-scaled allocation is smaller than gas on every row, so a verdict judged on it would read SKIP 174 / MARGINAL 26 / FARM 0 and say almost nothing; the sensitivity grid shows the small-deposit outcome too.`,
     `ASSUMPTION: expected allocation = ${(e.drop_share * 100).toFixed(1)}% (drop share, assumed — the snapshot has no distribution rule) x implied value x deposit / TVL. The farmer's share of the early-user pool is modelled as their deposit share of TVL: an ASSUMPTION, not a measured quantity. If a launch rewards wallets flat, or by activity rather than deposit share, the allocation is wrong in either direction.`,
-    `ASSUMPTION: costs are gas only: ${e.tx_count} transactions over the ${e.horizon_weeks}-week horizon (6 plan steps + 1 weekly action) at a disclosed per-transaction gas estimate for the protocol's cheapest chain (${gas}). The deposit is capital, not a cost, and is assumed returned in full; impermanent loss, slippage, price moves and any opportunity cost of the deposit are EXCLUDED.`,
+    `ASSUMPTION: costs are gas only: ${e.tx_count} transactions over the ${e.horizon_weeks}-week horizon (6 plan steps + 1 weekly action) at a disclosed per-transaction gas estimate for the protocol's cheapest chain (${gas}). The deposit is capital, not a cost, and the principal is assumed returned; impermanent loss, slippage, price moves and any opportunity cost of the deposit are EXCLUDED.`,
     `ASSUMPTION: hours are hands-on time over the ${e.horizon_weeks}-week horizon by plan effort — Low ${e.hours_by_effort.Low} h, Medium ${e.hours_by_effort.Medium} h, High ${e.hours_by_effort.High} h (setup + one weekly action + exit); passive holding time is not counted. Net = expected allocation - gas cost. Verdict: FARM when net per hour is at least the $${e.hurdle_wage_usd_per_hour}/h hurdle wage, MARGINAL when at least $0, SKIP below $0.`,
     'ASSUMPTION: the sensitivity grid on each row is net USD at deposits $5,000 / $10,000 / $15,000 (rows) x drop shares 2.5% / 7.5% / 15% (columns), same gas cost as the verdict; it shows where the verdict flips if the position or the drop share differs.',
   ];

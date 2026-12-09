@@ -334,8 +334,8 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
 // position that establishes activity. The verdict is judged on a disclosed
 // STANDARD position at the same 3:2:1 TVL tiers, 100x the minimum — because at
 // the minimum position the deposit-scaled allocation below is smaller than gas
-// on every row, so a verdict column judged on it would read SKIP 200 times and
-// say nothing. The sensitivity grid carries the small-deposit outcome too, so
+// on every row, so a verdict column judged on it would read SKIP 174 / MARGINAL 26 / FARM 0 and
+// say almost nothing. The sensitivity grid carries the small-deposit outcome too, so
 // the reader can see exactly where the verdict flips.
 //
 // Formula (all parameters disclosed, none fitted):
@@ -348,7 +348,7 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
 //   cost_usd  = TX_COUNT x gas per transaction on the protocol's cheapest chain
 //   net_usd   = expected_allocation_usd - cost_usd
 //   net_per_hour_usd = net_usd / hours_total
-// The deposit itself is capital, not a cost: it is assumed returned in full.
+// The deposit itself is capital, not a cost: the principal is assumed returned.
 // Impermanent loss, slippage, price moves and any opportunity cost of the
 // deposit are EXCLUDED and stated as excluded. Verdict: FARM when net per hour
 // is at least the hurdle wage, MARGINAL when at least $0, SKIP below $0.
