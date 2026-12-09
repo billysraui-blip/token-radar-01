@@ -210,7 +210,7 @@ function renderIntegrity() {
  var stored = ig && typeof ig.total_implied === 'number' ? ig.total_implied : null;
  var dlt = stored !== null ? (REFIT.total - stored) / Math.max(1, stored) * 100 : 0;
  var totOk = stored !== null && Math.abs(REFIT.total - stored) / Math.max(1, stored) <= 0.0001;
- var parts = [(totOk ? '✓' : '✗') + ' totals ' + fmtUsd(stored !== null ? stored : REFIT.total) + ' within 0.01% (Δ ' + (dlt >= 0 ? '+' : '') + dlt.toFixed(4) + '%)' + (totOk ? '' : ' (recomputed ' + fmtUsd(REFIT.total) + ')')];
+ var parts = [(totOk ? '✓' : '✗') + ' totals ' + fmtUsd(stored !== null ? stored : REFIT.total) + ' within 0.01% vs board.json (Δ ' + (dlt >= 0 ? '+' : '') + dlt.toFixed(4) + '%)' + (totOk ? '' : ' (recomputed ' + fmtUsd(REFIT.total) + ')')];
  var ckOk = ig && ig.checksum === REFIT.checksum;
  parts.push((ckOk ? '✓' : '✗') + ' checksum (FNV-1a) ' + REFIT.checksum + (ckOk ? '' : ' (stored ' + (ig ? ig.checksum : 'n/a') + ')'));
  var wl = ig && ig.watchlist_covered === (DATA.watchlist_size || 0) && DATA.watchlist_size;
@@ -250,13 +250,13 @@ function renderSummary() {
  var od = DATA.odds || null, vt = (DATA.value && Array.isArray(DATA.value.terms)) ? DATA.value.terms : [];
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : [];
  var vk = vt.filter(function (t) { return t.tag === 'kept'; }).length;
- var ok = ot.filter(function (t) { return t.tag === 'kept'; }).length, oCand = ot.filter(function (t) { return (t.tag === 'kept' || t.tag === 'rejected') && (t.name || '').indexOf('placebo') < 0; }).length;
+ var ok = ot.filter(function (t) { return t.tag === 'kept'; }).length, oRej = ot.filter(function (t) { return t.tag === 'rejected'; }).length;
  var cov = (DATA.value && DATA.value.coverage) || {};
  var cards = [
   ['LOO miss', '×' + (DATA.validation && DATA.validation.loo ? DATA.validation.loo.median_miss_factor.toFixed(2) : '—'), 'ridge, 128 peers'],
   ['Range honesty', Math.round(cov.p25_75 || 0) + '% / ' + Math.round(cov.p10_90 || 0) + '%', 'P25–P75 / P10–P90 held'],
   ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · WF ' + od.brier_wf.toFixed(3) : ''],
-  ['Terms kept', vk + '/' + vt.length + ' · ' + ok + '/' + oCand, 'value · odds'],
+  ['Terms kept', vk + '/' + vt.length + ' · ' + ok + ' kept · ' + oRej + ' rejected', 'value · odds'],
   ['Farm verdicts', farmCount() + ' FARM of ' + ROWS.length, (vc ? (vc.MARGINAL || 0) + ' marginal · ' + (vc.SKIP || 0) + ' skip' : '')],
   ['Watchlist', (DATA.watchlist_size || 0) + ' / ' + (DATA.watchlist_size || 0), 'median implied ' + fmtUsd(med)],
  ];
@@ -265,7 +265,7 @@ function renderSummary() {
  $('meta-source').textContent = DATA.source || '';
  $('meta-model').textContent = DATA.model_version || 'ridge';
  var opt = document.querySelector('#f-sort option[value="nethour"]');
- if (opt) opt.textContent = 'Farmable now (' + farmCount() + '/' + ROWS.length + ', sorted by net/hour)';
+ if (opt) opt.textContent = 'FARM verdicts (' + farmCount() + '/' + ROWS.length + ', sorted by net/hour)';
  renderValidation();
  renderEvidence();
  renderAcct();
@@ -276,7 +276,7 @@ function renderAcct() {
  if (!el) return;
  var tok = LEDGER.filter(function (l) { return l.token; }).length, tot = LEDGER.length || 758, set = tot - ROWS.length - tok;
  function pc(n) { return (n / tot * 100).toFixed(1); }
- el.innerHTML = '<p><strong>' + tot + ' protocols = ' + ROWS.length + ' ranked + ' + tok + ' live-token + ' + set + ' set aside</strong> · set aside: 92 above floor · 36 category · 9 versioned · 5 wrapped</p>'
+ el.innerHTML = '<p><strong>' + tot + ' protocols = ' + ROWS.length + ' ranked + ' + tok + ' live-token + ' + set + ' set aside</strong> · set aside: 92 above floor, not on watchlist · 36 category · 9 versioned · 5 wrapped</p>'
   + '<div class="acct-bar"><i style="width:' + pc(ROWS.length) + '%;background:var(--accent)"></i><i style="width:' + pc(tok) + '%;background:var(--teal)"></i><i style="width:' + pc(set) + '%;background:var(--red)"></i></div>';
 }
 function renderEvidence() {
@@ -289,10 +289,10 @@ function renderEvidence() {
  var oRows = ot.filter(function (t) { return t.tag !== 'base'; }).map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof t.brier === 'number' ? t.brier.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.auc === 'number' ? t.auc.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join('');
  var rRows = '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
   + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
-  + '<tr><td>In 80% band (held-out)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>';
- el.innerHTML = '<div><h3>Value terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">LOO miss</th><th scope="col" class="num">RMSE</th><th scope="col">Tag</th></tr></thead><tbody>' + vRows + '</tbody></table></div><p>Leave-one-term-out: kept only if removing it worsens the miss.</p></div>'
-  + '<div><h3>Token odds terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">Brier</th><th scope="col" class="num">AUC</th><th scope="col">Tag</th></tr></thead><tbody>' + oRows + '</tbody></table></div><p>Out-of-fold, 5-fold by slug hash; walk-forward Brier ' + (DATA.odds && typeof DATA.odds.brier_wf === 'number' ? DATA.odds.brier_wf.toFixed(3) : '—') + '.</p></div>'
-  + '<div><h3>Range honesty</h3><div class="table-wrap"><table><thead><tr><th scope="col">Band</th><th scope="col" class="num">Stated</th><th scope="col" class="num">Measured</th></tr></thead><tbody>' + rRows + '</tbody></table></div><p>Bands are the ridge&rsquo;s own leave-one-out residuals.</p></div>';
+  + '<tr><td>In own 80% interval (LOO)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>';
+ el.innerHTML = '<div><h3>Value terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">LOO miss</th><th scope="col" class="num">RMSE</th><th scope="col">Tag</th></tr></thead><tbody>' + vRows + '</tbody></table></div><p>Leave-one-term-out on median miss (×): kept only if removing it worsens the miss. Model unchanged.</p></div>'
+  + '<div><h3>Token odds terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">Brier</th><th scope="col" class="num">AUC</th><th scope="col">Tag</th></tr></thead><tbody>' + oRows + '</tbody></table></div><p>Out-of-fold, 5-fold by slug hash; walk-forward Brier ' + (DATA.odds && typeof DATA.odds.brier_wf === 'number' ? DATA.odds.brier_wf.toFixed(3) : '—') + '. Kept if Brier falls and AUC rises vs the previous stage.</p></div>'
+  + '<div><h3>Range honesty</h3><div class="table-wrap"><table><thead><tr><th scope="col">Band</th><th scope="col" class="num">Stated</th><th scope="col" class="num">Measured</th></tr></thead><tbody>' + rRows + '</tbody></table></div><p>Bands are the ridge&rsquo;s own leave-one-out residuals. &ldquo;Measured&rdquo; is the empirical share of peers inside each band.</p></div>';
 }
 function renderValidation() {
  var rg = DATA.ridge || {}, b = Array.isArray(rg.beta) ? rg.beta : [];
@@ -379,7 +379,7 @@ function renderBoard() {
  $('agg').innerHTML = 'Implied <b>' + fmtUsd(sumImpl) + '</b> · Median net <b>' + fmtPerHour(median(nphs)) + '</b> · FARM <b>' + farmN + '</b>';
  var hero = $('farm-hero');
  if (hero) {
-  if (farmView) { hero.hidden = false; hero.innerHTML = '<span>Implied in view <b>' + fmtUsd(sumImpl) + '</b></span><span>Median net <b>' + fmtPerHour(median(nphs)) + '</b></span><span><b>FARM ' + farmCount() + ' of ' + ROWS.length + '</b></span><span>sorted by net/hour</span>'; }
+  if (farmView) { hero.hidden = false; hero.innerHTML = '<span>Implied in view <b>' + fmtUsd(sumImpl) + '</b> · ' + sorted.length + ' rows</span><span>Median net <b>' + fmtPerHour(median(nphs)) + '</b></span><span><b>FARM ' + farmCount() + ' of ' + ROWS.length + '</b></span><span>sorted by net/hour</span>'; }
   else hero.hidden = true;
  }
  syncSortSelect();
@@ -421,11 +421,12 @@ function sizeCurveSvg(r) {
 function sensitivityTable(r) {
  var gas = Math.round(18 * gasRate(r) * 100) / 100, e = econOf(r);
  var be = (gas + e.carry) * Math.max(1, r.tvl_usd) / Math.max(1, r.implied_value_usd * e.deposit) * 100;
+ var alloc100 = Math.round(e.gross / ECON.dropShare * 10) / 10;
  var rows = [0.025, 0.075, 0.15].map(function (sh) {
   var net = sh * r.implied_value_usd * e.deposit / Math.max(1, r.tvl_usd) - gas - e.carry;
   return '<tr><td class="num">' + (sh * 100).toFixed(1) + '% drop share</td><td class="num ' + (net >= 0 ? 'pos' : 'neg') + '">' + (net < 0 ? '-$' : '+$') + Math.abs(net).toFixed(0) + '</td></tr>';
  }).join('');
- return '<p>Break-even drop share at the $' + e.deposit.toLocaleString('en-US') + ' standard deposit: <b>' + be.toFixed(1) + '%</b> (gas $' + gas + ' + carry $' + e.carry.toFixed(2) + '). Below it the position loses after carry; above it, it pays.</p>'
+ return '<p>At the assumed 7.5% drop share, net after carry is ' + (e.netAfter < 0 ? '-$' : '+$') + Math.abs(e.netAfter).toFixed(0) + '. Break-even drop share at the $' + e.deposit.toLocaleString('en-US') + ' standard deposit: <b>' + be.toFixed(1) + '%</b> (allocation $' + alloc100.toFixed(1) + ' at 100% vs gas $' + gas + ' + carry $' + e.carry.toFixed(2) + ').</p>'
   + '<div class="table-wrap"><table class="sens"><thead><tr><th scope="col">Scenario (deposit $' + e.deposit.toLocaleString('en-US') + ')</th><th scope="col" class="num">Net after carry</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 function sandboxCalc(r) {
@@ -465,7 +466,11 @@ function renderDetail(slug) {
   ['Verdict', '<span class="verdict v-' + e.verdict + '">' + e.verdict + '</span>'],
   ['Net / hour (before carry)', fmtPerHour(e.netPerHour)],
  ].map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '</dd></div>'; }).join('') + '</dl>'
-  + '<p style="color:var(--muted);font-size:13px;margin-top:10px">P25–P75 ' + (band ? fmtUsd(band[0]) + ' – ' + fmtUsd(band[1]) : 'n/a') + ' · coverage ' + (conf || '–') + ' (' + pc + ' peer' + (pc === 1 ? '' : 's') + ') · 7-day ' + fmtPct(r.change_7d) + ' · age ' + fmtAge(r.age_days) + ' · standard deposit $' + e.deposit.toLocaleString('en-US') + ' (gas $' + e.cost + ', carry $' + e.carry.toFixed(2) + ', net after carry ' + (e.netAfter < 0 ? '-$' : '+$') + Math.abs(e.netAfter).toFixed(2) + '). The farm plan below uses the $' + (typeof r.capital_usd === 'number' ? r.capital_usd : 150) + ' minimum test position; verdicts use the standard deposit.</p>';
+  + '<p style="color:var(--muted);font-size:13px;margin-top:10px">P25–P75 ' + (band ? fmtUsd(band[0]) + ' – ' + fmtUsd(band[1]) : 'n/a') + ' · coverage ' + (conf || '–') + ' (' + pc + ' peer' + (pc === 1 ? '' : 's') + ') · 7-day ' + fmtPct(r.change_7d) + ' · age ' + fmtAge(r.age_days) + ' · standard deposit $' + e.deposit.toLocaleString('en-US') + ' (allocation $' + e.gross.toFixed(2) + ', gas $' + e.cost + ', carry $' + e.carry.toFixed(2) + ', net after carry ' + (e.netAfter < 0 ? '-$' : '+$') + Math.abs(e.netAfter).toFixed(2) + '). The farm plan below uses the $' + (typeof r.capital_usd === 'number' ? r.capital_usd : 150) + ' minimum test position; verdicts use the standard deposit.</p>';
+ var cap = typeof r.capital_usd === 'number' ? r.capital_usd : 150;
+ var allocMin = ECON.dropShare * r.implied_value_usd * cap / Math.max(1, r.tvl_usd);
+ var carryMin = cap * ECON.carryRate * ECON.weeks / 52;
+ h += '<p style="color:var(--muted);font-size:13px;margin-top:6px">At the $' + cap + ' minimum test position the same formula gives allocation $' + allocMin.toFixed(2) + ' and carry $' + carryMin.toFixed(2) + '; step gas is per step, while $' + e.cost + ' is 18 tx total.</p>';
  h += '<h3 id="farm-plan">Farm plan — ' + steps.length + ' steps</h3>';
  if (steps.length) {
   h += '<ol class="steps">' + steps.map(function (s) {
