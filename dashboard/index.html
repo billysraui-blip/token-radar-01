@@ -3,90 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Token Radar: pre-token protocols ranked by model-implied launch value.">
-<title>Token Radar — pre-token protocols by implied value</title>
+<title>Token Radar — pre-token protocols</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<a class="skip" href="#board-title">Skip to the board</a>
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">TOKEN RADAR</span></div>
   <p class="top-meta"><span id="meta-asof"></span><span id="meta-source"></span><span id="meta-model"></span></p>
+  <button type="button" class="btn theme-btn" id="btn-theme">Light theme</button>
 </header>
-<nav class="tabs" aria-label="Views">
+<nav class="tabs">
   <button type="button" id="tab-board" aria-pressed="true">Board</button>
-  <button type="button" id="tab-live" aria-pressed="false">Live tokens</button>
-  <button type="button" id="tab-method" aria-pressed="false">How it&rsquo;s valued</button>
+  <button type="button" id="tab-ledger" aria-pressed="false">Ledger</button>
+  <button type="button" id="tab-method" aria-pressed="false">Model</button>
 </nav>
 <main id="app">
-  <section class="hero" aria-labelledby="board-title">
+  <section class="hero">
     <div>
       <h1 id="board-title">Pre-token protocols, ranked by implied launch value</h1>
-      <p class="lede">Every protocol here has no token on record. Implied value is a ridge-regression
-      estimate from tokenized peers &mdash; a model, not a promise, and never a claim that a token
-      will launch. Select any row for its valuation breakdown and farm plan.</p>
+      <p class="lede">Every protocol here has no token on record. Implied value is if-launches value times token odds — an expected value, never a claim a token will launch. Select a row for its valuation and farm plan.</p>
       <p class="disclaimer">Estimates only. Not financial advice. No token launch is confirmed.</p>
     </div>
     <dl class="cards" id="cards"></dl>
     <p class="valid-strip" id="valid-strip"></p>
     <p class="check-strip" id="check-strip"></p>
+    <p class="integ-strip" id="integrity-strip"></p>
   </section>
-  <section class="panel filters" aria-label="Filters" id="filters">
+  <section class="panel filters" id="filters">
     <div class="filter-grid">
-      <div class="field grow2"><label for="f-q">Search</label><input type="search" id="f-q" placeholder="Name, slug, category or chain" autocomplete="off"></div>
+      <div class="field grow2"><label for="f-q">Search</label><input type="search" id="f-q"></div>
       <div class="field"><label for="f-cat">Category</label><select id="f-cat"></select></div>
       <div class="field"><label for="f-chain">Chain</label><select id="f-chain"></select></div>
-      <div class="field wide"><label>TVL (USD)</label><span class="pair"><input type="number" id="f-tvl-min" min="0" step="1000000" placeholder="Min" aria-label="TVL min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-tvl-max" min="0" step="1000000" placeholder="Max" aria-label="TVL max (USD)"></span></div>
-      <div class="field wide"><label>Implied (USD)</label><span class="pair"><input type="number" id="f-val-min" min="0" step="1000000" placeholder="Min" aria-label="Implied min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-val-max" min="0" step="1000000" placeholder="Max" aria-label="Implied max (USD)"></span></div>
+      <div class="field wide"><label>TVL (USD)</label><span class="pair"><input type="number" id="f-tvl-min" min="0" aria-label="TVL min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-tvl-max" min="0" aria-label="TVL max (USD)"></span></div>
+      <div class="field wide"><label>Implied (USD)</label><span class="pair"><input type="number" id="f-val-min" min="0" aria-label="Implied min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-val-max" min="0" aria-label="Implied max (USD)"></span></div>
       <fieldset class="field checks"><legend>Coverage</legend><span id="f-conf"></span></fieldset>
       <div class="field"><label for="f-effort">Effort</label><select id="f-effort"><option value="all">Any effort</option><option>Low</option><option>Medium</option><option>High</option></select></div>
       <div class="field"><label for="f-risk">Risk flag</label><select id="f-risk"><option value="all">Any risk</option></select></div>
     </div>
     <div class="filter-foot">
-      <div class="chips" id="chips" aria-label="Active filters"></div>
-      <p class="agg" id="agg" aria-live="polite"></p>
-      <p class="count" id="count" aria-live="polite"></p>
+      <div class="chips" id="chips"></div>
+      <p class="agg" id="agg"></p>
+      <p class="count" id="count"></p>
       <label class="sortlab" for="f-sort">Sort</label>
       <select id="f-sort" class="sortsel">
         <option value="implied">Implied value (default)</option>
         <option value="nethour">Farm now — sorted by net/hour</option>
+        <option value="odds">Token odds</option>
+        <option value="age">No-token age</option>
         <option value="tvl">TVL</option>
         <option value="rank">Rank</option>
-        <option value="other">Column sort</option>
       </select>
       <button type="button" class="btn" id="btn-reset">Reset filters</button>
-      <button type="button" class="btn primary" id="btn-csv">Export filtered CSV</button>
     </div>
   </section>
   <section class="panel" id="board-panel">
+    <div class="compare" id="compare-tray" aria-label="Compare pinned rows"></div>
     <div class="table-wrap">
       <table id="board-table">
-        <caption>Pre-token board, strongest implied value first.</caption>
         <thead><tr id="board-head"></tr></thead>
         <tbody id="board-body"></tbody>
       </table>
     </div>
     <p class="empty" id="board-empty" hidden>No protocol matches these filters. Clear a chip or reset.</p>
   </section>
-  <section class="charts" aria-label="Charts">
-    <figure class="panel"><figcaption>Median implied value by category</figcaption><div id="chart-cat" role="img" aria-label="Bar chart of median implied value per category"></div></figure>
-    <figure class="panel"><figcaption>TVL vs implied value (log scale)</figcaption><div id="chart-scatter" role="img" aria-label="Scatter plot of TVL against implied value"></div></figure>
-  </section>
-  <section class="panel" id="live-panel" hidden>
-    <div class="live-note"><strong>Already trading &mdash; market value, not an estimate.</strong>
-    These protocols have a live token, so they are kept out of the pre-token ranking. Their market cap
-    is the market&rsquo;s own number, shown for comparison only.</div>
+  <section class="panel" id="ledger-panel" hidden>
+    <div class="ledger-bar">
+      <label class="sortlab" for="ledger-q">Search ledger</label>
+      <input type="search" id="ledger-q">
+      <select id="ledger-cat"></select>
+      <p class="count" id="ledger-count"></p>
+    </div>
     <div class="table-wrap"><table>
-      <caption>Top live-token protocols by market cap.</caption>
-      <thead><tr><th scope="col">#</th><th scope="col">Protocol</th><th scope="col">Category</th><th scope="col">Chain</th><th scope="col" class="num">TVL</th><th scope="col" class="num">7d</th><th scope="col" class="num">Market cap</th></tr></thead>
-      <tbody id="live-body"></tbody>
+      <thead><tr><th scope="col">Protocol</th><th scope="col">Category</th><th scope="col" class="num">TVL</th><th scope="col">Token</th><th scope="col">Verdict</th><th scope="col">Reason</th></tr></thead>
+      <tbody id="ledger-body"></tbody>
     </table></div>
   </section>
-  <section class="panel method" id="method-panel" hidden aria-labelledby="method-title">
+  <section class="panel method" id="method-panel" hidden>
     <h2 id="method-title">How it&rsquo;s valued</h2>
     <div id="method-body"></div>
   </section>
-  <section class="panel detail" id="detail-panel" hidden tabindex="-1" aria-labelledby="detail-title">
+  <section class="panel detail" id="detail-panel" hidden tabindex="-1">
     <div class="detail-head">
       <button type="button" class="btn" id="btn-back">&larr; Back to board</button>
       <p class="detail-rank" id="detail-rank"></p>
@@ -94,7 +90,7 @@
     <div id="detail-body"></div>
   </section>
 </main>
-<footer class="foot"><p>Token Radar &mdash; model estimates from a sealed DefiLlama snapshot. No token launch is confirmed. Not financial advice.</p></footer>
+<footer class="foot"><p>Token Radar &mdash; model estimates from a sealed DefiLlama snapshot. Not financial advice.</p></footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
