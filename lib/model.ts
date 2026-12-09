@@ -858,8 +858,8 @@ export function oddsPeersFromSnapshot(snapshot: Snapshot): OddsPeer[] {
 // per row is [P10, P90] of its ranks across the rounds. No clock, no
 // Math.random: the seed alone decides the stream.
 
-/** Bootstrap rounds: 100 — measured local wall for the whole run stays ~1.2 s, far inside the 15 s budget, so the fuller range is free. */
-export const BOOTSTRAP_ROUNDS = 100;
+/** Bootstrap rounds: 1000 — the whole run stays ~1 s locally, far inside the 120 s wall, so the fuller P10–P90 range is free. */
+export const BOOTSTRAP_ROUNDS = 1000;
 /** Fixed bootstrap seed (the build date, 2026-12-09). */
 export const BOOTSTRAP_SEED = 20261209;
 

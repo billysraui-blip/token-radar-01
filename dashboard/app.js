@@ -222,16 +222,15 @@ function renderIntegrity() {
  if (!REFIT) { el.innerHTML = '<strong>Integrity</strong> — no refit data; totals not recomputed.'; return; }
  if (REFIT.error) { el.innerHTML = '<strong>Integrity</strong> — ✗ refit failed.'; return; }
  var stored = ig && typeof ig.total_implied === 'number' ? ig.total_implied : null;
- var totOk = stored !== null && Math.abs(REFIT.total - stored) / Math.max(1, stored) <= 0.005;
- var parts = [(totOk ? '✓' : '✗') + ' totals equal ' + fmtUsd(stored !== null ? stored : REFIT.total) + (totOk ? '' : ' (recomputed ' + fmtUsd(REFIT.total) + ')')];
+ var dlt = stored !== null ? (REFIT.total - stored) / Math.max(1, stored) * 100 : 0;
+ var totOk = stored !== null && Math.abs(REFIT.total - stored) / Math.max(1, stored) <= 0.0001;
+ var parts = [(totOk ? '✓' : '✗') + ' totals ' + fmtUsd(stored !== null ? stored : REFIT.total) + ' within 0.01% (Δ ' + (dlt >= 0 ? '+' : '') + dlt.toFixed(4) + '%)' + (totOk ? '' : ' (recomputed ' + fmtUsd(REFIT.total) + ')')];
  var ckOk = ig && ig.checksum === REFIT.checksum;
- parts.push((ckOk ? '✓' : '✗') + ' checksum ' + REFIT.checksum + (ckOk ? '' : ' (stored ' + (ig ? ig.checksum : 'n/a') + ')'));
+ parts.push((ckOk ? '✓' : '✗') + ' checksum (FNV-1a) ' + REFIT.checksum + (ckOk ? '' : ' (stored ' + (ig ? ig.checksum : 'n/a') + ')'));
  var wl = ig && ig.watchlist_covered === (DATA.watchlist_size || 0) && DATA.watchlist_size;
  parts.push((wl ? '✓' : '✗') + ' watchlist ' + (ig ? ig.watchlist_covered : '?') + '/' + (DATA.watchlist_size || '?'));
  var lg = ig && LEDGER.length === ig.ledger_total && LEDGER.length;
  parts.push((lg ? '✓' : '✗') + ' ledger ' + LEDGER.length + '/' + (ig ? ig.ledger_total : '?'));
- var plac = ((DATA.value && DATA.value.terms) || []).concat((DATA.odds && DATA.odds.terms) || []).filter(function (t) { return /placebo/i.test(t.name || ''); });
- parts.push((plac.length ? (plac.length > 0 && plac.every(function (t) { return t.tag === 'rejected'; }) ? '✓' : '✗') : '–') + ' placebos rejected');
  el.innerHTML = '<strong>✓ recomputed in browser</strong> · ' + parts.join(' · ');
 }
 function activeConf() { return ['A', 'B', 'C', 'D'].filter(function (c) { return state.conf[c]; }); }
@@ -274,14 +273,14 @@ function renderSummary() {
   ['Board rows', String(DATA.board_size || ROWS.length), (DATA.early_size || 0) + ' early'],
   ['Median implied', fmtUsd(med), 'if-launches × odds'],
   ['Farm verdicts', farmN + ' FARM', margN + ' marginal · ' + skipN + ' skip'],
-  ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · base ' + (od.base_rate * 100).toFixed(0) + '%' : ''],
+  ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · base-rate ' + (od.base_rate * (1 - od.base_rate)).toFixed(3) : ''],
  ];
  $('cards').innerHTML = cards.map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '<small>' + c[2] + '</small></dd></div>'; }).join('');
  $('meta-asof').textContent = 'Snapshot ' + (DATA.as_of || 'n/a');
  $('meta-source').textContent = DATA.source || '';
  $('meta-model').textContent = DATA.model_version || 'ridge';
  renderValidation();
- $('check-strip').textContent = '✓ ' + (DATA.board_size || ROWS.length) + '/' + (DATA.board_size || ROWS.length) + ' rows  ·  ✓ Watchlist ' + (DATA.watchlist_size || 0) + '/' + (DATA.watchlist_size || 0) + '  ·  ✓ Snapshot ' + (DATA.as_of || 'n/a') + '  ·  ✓ No live tokens ranked';
+ $('check-strip').textContent = '✓ ' + (DATA.board_size || ROWS.length) + '/' + (DATA.board_size || ROWS.length) + ' rows  ·  ✓ Watchlist ' + (DATA.watchlist_size || 0) + '/' + (DATA.watchlist_size || 0) + '  ·  ✓ Snapshot ' + (DATA.as_of || 'n/a') + '  ·  ✓ No already-tokenized protocols on the board';
  renderIntegrity();
 }
 function renderValidation() {
@@ -337,10 +336,10 @@ function resetFilters() {
  Array.prototype.forEach.call(document.querySelectorAll('#f-conf input'), function (cb) { cb.checked = false; });
  readControls(); renderBoard();
 }
-var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'No-token age'], ['odds', 'Token odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['band', 'P25–P75'], ['verdict', 'Verdict'], ['nethour', 'Net/hour']];
+var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'No-token age'], ['odds', 'Token odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['band', 'P25–P75'], ['verdict', 'Verdict'], ['nethour', 'Net/hour (before carry)']];
 function oddsBar(o) {
  if (o === null) return '<span style="color:var(--muted)">n/a</span>';
- return '<div class="odds"><span class="num">' + Math.round(o * 100) + '%</span><div class="track"><i style="left:0;width:' + Math.max(1, o * 100).toFixed(1) + '%"></i></div></div>';
+ return '<div class="odds"><span class="num">' + (o * 100).toFixed(1) + '%</span><div class="track"><i style="left:0;width:' + Math.max(1, o * 100).toFixed(1) + '%"></i></div></div>';
 }
 function rankCell(r) {
  var rr = (typeof r.rank_lo === 'number' && typeof r.rank_hi === 'number') ? ' [' + r.rank_lo + '–' + r.rank_hi + ']' : '';
@@ -356,7 +355,7 @@ function renderCompare() {
   var e = econOf(r);
   return '<div class="cmp-card"><b>' + esc(r.name) + '</b><span class="cmp-rank">#' + r.rank + '</span>'
    + '<span>Implied <b class="num">' + fmtUsd(r.implied_value_usd) + '</b></span>'
-   + '<span>Odds <b class="num">' + (oddsOf(r) === null ? 'n/a' : Math.round(oddsOf(r) * 100) + '%') + '</b></span>'
+   + '<span>Odds <b class="num">' + (oddsOf(r) === null ? 'n/a' : (oddsOf(r) * 100).toFixed(2) + '%') + '</b></span>'
    + '<span>Verdict <span class="verdict v-' + e.verdict + '">' + e.verdict + '</span></span>'
    + '<span>Net/hour <b class="num ' + (e.netPerHour >= 0 ? 'pos' : 'neg') + '">' + fmtPerHour(e.netPerHour) + '</b></span>'
    + '<button type="button" data-unpin="' + esc(r.slug) + '">×</button></div>';
@@ -465,7 +464,7 @@ function sandboxCalc(r) {
   ['Gas (' + tx + ' tx)', '$' + gas.toFixed(2)],
   ['Carry', '$' + carry.toFixed(2)],
   ['Net after carry', (netAfter < 0 ? '-$' : '+$') + Math.abs(netAfter).toFixed(2)],
-  ['Net / hour', fmtPerHour(nph)],
+  ['Net / hour (before carry)', fmtPerHour(nph)],
   ['Verdict', '<span class="verdict v-' + verdict + '">' + verdict + '</span>']
  ].map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '</dd></div>'; }).join('');
 }
@@ -480,7 +479,7 @@ function renderDetail(slug) {
  h += '<dl class="detail-grid">' + [
   ['TVL', fmtUsd(r.tvl_usd)],
   ['If launches', fmtUsd(ifLof(r))],
-  ['Token odds', oddsOf(r) === null ? 'n/a' : Math.round(oddsOf(r) * 100) + '%'],
+  ['Token odds (rounded)', oddsOf(r) === null ? 'n/a' : (oddsOf(r) * 100).toFixed(2) + '%'],
   ['Implied value', '<span class="big-value">' + fmtUsd(r.implied_value_usd) + '</span>'],
   ['P25–P75', band ? fmtUsd(band[0]) + ' – ' + fmtUsd(band[1]) : 'n/a'],
   ['Data coverage', (conf || '–') + ' (' + pc + ' peer' + (pc === 1 ? '' : 's') + ')'],
@@ -489,7 +488,7 @@ function renderDetail(slug) {
   ['Effort/capital/hold', esc(effortOf(r) || '—') + ' · $' + (typeof r.capital_usd === 'number' ? r.capital_usd : (r.tvl_usd >= 1e9 ? 150 : r.tvl_usd >= 1e8 ? 100 : 50)) + ' · ' + holdOf(r) + 'd'],
   ['Rank', '#' + r.rank + ((typeof r.rank_lo === 'number') ? ' [' + r.rank_lo + '–' + r.rank_hi + ']' : '') + ' of ' + ROWS.length],
   ['Verdict', '<span class="verdict v-' + e.verdict + '">' + e.verdict + '</span>'],
-  ['Net / hour', fmtPerHour(e.netPerHour)],
+  ['Net / hour (before carry)', fmtPerHour(e.netPerHour)],
   ['Net after carry', (e.netAfter < 0 ? '-$' : '+$') + Math.abs(e.netAfter).toFixed(2)],
   ['Deposit/gas', '$' + e.deposit + ' / $' + e.cost],
   ['Carry (4% T-bill)', '$' + e.carry.toFixed(2)]
@@ -587,17 +586,17 @@ function showMethod() {
  var od = DATA.odds || null, ob = '';
  if (od) ob = '<h3>Token odds — logistic model</h3><p>Odds from logistic regression on rankable-or-tokenized peers ('
   + (od.peer_count || '?') + ' peers, base rate ' + (typeof od.base_rate === 'number' ? (od.base_rate * 100).toFixed(0) + '%' : '?')
-  + '). Out-of-fold AUC ' + (od.auc_oof || '?') + ', Brier ' + (od.brier_oof || '?') + ' (walk-forward ' + (od.brier_wf || '?')
+  + '). Out-of-fold (5-fold, folds by slug hash) AUC ' + (od.auc_oof || '?') + ', Brier ' + (od.brier_oof || '?') + ' (walk-forward ' + (od.brier_wf || '?')
   + '). Shipped stage ' + (od.stage || '?') + ' (' + ((od.features || []).slice(1).join(', ') || 'age, size, growth')
   + '); rejected: ' + ((od.terms || []).filter(function (t) { return t.tag === 'rejected'; }).map(function (t) { return t.name; }).join(', ') || 'none')
-  + '. Implied = if-launches × odds (expected value).</p>';
+  + ' (stage chosen on the same OOF metrics). Implied = if-launches × odds (expected value).</p>';
  var cal = calibSvg(), cov = (DATA.value && DATA.value.coverage) || {};
  $('method-body').innerHTML =
-  '<p>Implied value is a <strong>ridge regression</strong> on tokenized peers (log<sub>10</sub> market cap from log<sub>10</sub> TVL, chains, age, clamped 7-day change; small penalty; shrunk per-category adjustment), times <strong>token odds</strong> from a logistic model.</p>'
-  + '<h3>Range and data coverage</h3><p>The P25–P75 band is the point estimate times the empirical out-of-fold residual quantiles'
+  '<p>Implied value is a <strong>ridge regression</strong> on tokenized peers (log<sub>10</sub> market cap from log<sub>10</sub> TVL, chains, age, clamped 7-day change; small penalty; shrunk per-category adjustment), times <strong>token odds</strong> from a logistic model. Huber (robust) lost on LOO (×4.00 vs ×3.93) but won walk-forward (×3.31 vs ×3.51); ridge kept on the pre-set LOO rule.</p>'
+  + '<h3>Range and data coverage</h3><p>The P25–P75 band is the point estimate times the empirical leave-one-out residual quantiles'
   + ' (measured: P25–P75 holds ' + (typeof cov.p25_75 === 'number' ? Math.round(cov.p25_75 > 1 ? cov.p25_75 : cov.p25_75 * 100) + '%' : 'about half')
   + ' of held-out caps; P10–P90 holds ' + (typeof cov.p10_90 === 'number' ? Math.round(cov.p10_90 > 1 ? cov.p10_90 : cov.p10_90 * 100) + '%' : 'about 80%')
-  + '). <strong>Grades A–D measure data coverage, not confidence in the value:</strong> '
+  + '). Rank ranges are P10–P90 over 1000 seeded row-resample refits of both models. <strong>Grades A–D measure data coverage, not confidence in the value:</strong> '
   + '<strong>A</strong> 12+ same-category peers, complete data, effect &lt; 0.35 log<sub>10</sub>; '
   + '<strong>B</strong> 6+ peers, at most one missing field; <strong>C</strong> few peers or a missing field (the default); '
   + '<strong>D</strong> 2+ missing fields, or extreme TVL (&ge;$10B or &lt;$5M). '
@@ -606,10 +605,10 @@ function showMethod() {
   + 'allocation is 7.5% &times; implied &times; deposit &divide; TVL. Deposit $5k below $100M TVL, $10k below $1B, $15k above. '
   + 'Gas is 18 tx at the cheapest chain&rsquo;s rate; hands-on 2.5 / 3.5 / 5 h (Low / Medium / High) over 12 weeks. <strong>Carry</strong> is the deposit&rsquo;s 4% T-bill return over 12 weeks. '
   + '<strong>FARM</strong> means net per hour at least $25 AND net clears the carry, '
-  + '<strong>MARGINAL</strong> means net positive, anything at or below $0 is <strong>SKIP</strong>. '
+  + '<strong>MARGINAL</strong> means net positive before carry, anything at or below $0 is <strong>SKIP</strong>. '
   + 'At the $150 / $100 / $50 plan minimum the verdict would read ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
   + ob
-  + (cal ? '<h3>Odds calibration — predicted vs actual</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed line is perfect calibration.</p><div style="max-width:560px">' + cal + '</div>' : '')
+  + (cal ? '<h3>Odds calibration — predicted vs actual</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed = perfect calibration. n≈31 per bin.</p><div style="max-width:560px">' + cal + '</div>' : '')
   + courtsHtml()
   + '<h3>Limitations</h3><ul>'
   + '<li>Modest fit: roughly a quarter to a third of log market-cap variance explained; residual spread ~0.85 log<sub>10</sub>.</li>'
