@@ -802,11 +802,12 @@ export function isBoardCandidate(p: SnapshotProtocol, snapshot: Snapshot): boole
 }
 
 /**
- * The family flag: 1 when another tokenised protocol shares this protocol's
- * slug stem (the part before the first '-') or shares a '-' boundary prefix
- * with it, else 0. The flag is computed from the full tokenised set excluding
- * the protocol itself, as a static feature — the same feature the odds model
- * is validated on.
+ * The family flag: 1 when another protocol that records a token (same
+ * definition as the odds training set: not pre-token, i.e. a gecko_id or a
+ * symbol is recorded) shares this protocol's slug stem (the part before the
+ * first '-') or shares a '-' boundary prefix with it, else 0. The flag is
+ * computed from the full token-recording set excluding the protocol itself,
+ * as a static feature — the same feature the odds model is validated on.
  */
 export function familyFlag(p: SnapshotProtocol, tokenized: SnapshotProtocol[]): number {
   const stem = p.slug.split('-')[0]!;
@@ -822,13 +823,16 @@ export function familyFlag(p: SnapshotProtocol, tokenized: SnapshotProtocol[]): 
  * The odds training peers: protocols that could be ranked, or that already
  * record a token, AND that have a listing date (age is the model's first
  * feature, so an undated protocol cannot train it). Target 1 = records a
- * token (positive market cap), else 0.
+ * token, where "records a token" means NOT pre-token: a gecko_id or a symbol
+ * is recorded (a market cap of exactly 0 is already normalised to missing
+ * by parseSnapshot, so no positive market cap is required). The family flag
+ * uses the same token definition, so the training set and the flag agree.
  */
 export function oddsPeersFromSnapshot(snapshot: Snapshot): OddsPeer[] {
-  const tokenized = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
+  const tokenized = snapshot.protocols.filter((p) => !isPreToken(p));
   const peers: OddsPeer[] = [];
   for (const p of snapshot.protocols) {
-    const hasToken = p.mcap_usd !== null && p.mcap_usd > 0;
+    const hasToken = !isPreToken(p);
     if (!isBoardCandidate(p, snapshot) && !hasToken) continue;
     if (p.listed_at === null) continue;
     const age = ageDays(snapshot.as_of, p.listed_at);
@@ -1104,7 +1108,7 @@ export const ASSUMPTIONS: string[] = [
   'ASSUMPTION: protocols with no listed_at date are scored as if 365 days old; protocols with no change_7d are scored as if 0% change.',
   'ASSUMPTION: the range is EMPIRICAL, not theory-normal: low/high are P25-P75 and the wide band P10-P90 of the chosen model\'s own leave-one-out residuals (log10), so the band is whatever the held-out errors actually were; the measured coverage of each band is reported in data.js, not assumed.',
   'ASSUMPTION: implied value is the EXPECTED value: value-if-launches (the regression estimate, as if a token launched at the fitted market multiple) multiplied by the token odds (the logistic probability this protocol records a token). A high value-if-launches with low odds ranks below a smaller launch with high odds.',
-  'ASSUMPTION: token odds come from a logistic model fitted on protocols that could be ranked or already record a token and have a listing date; age is the first feature, so undated protocols cannot train it and are scored at 365 days when they have no listed_at, the same fallback as the value model.',
+  'ASSUMPTION: token odds come from a logistic model fitted on protocols that could be ranked or already record a token and have a listing date; "records a token" means a gecko_id or symbol is recorded (a market cap of exactly 0 counts as missing, so no positive market cap is required); the family flag uses the same definition. Age is the first feature, so undated protocols cannot train it and are scored at 365 days when they have no listed_at, the same fallback as the value model.',
   'ASSUMPTION: farm plans describe on-chain actions that may qualify for a future distribution; no points program is claimed, because the snapshot carries no such field.',
   'ASSUMPTION: the early board is the top pre-token protocols below the $50M floor by TVL. 138 pass every filter; 22 further rows are pre-token below-floor protocols whose only exclusion was their category (bridge / liquid staking / CEX), counted separately as tier 2 — the versioned / wrapped / staked name filter is never relaxed.',
   'ASSUMPTION: confidence A needs 12+ same-category traded peers, complete data and a small category effect; B needs 6+ peers. The largest category peer count in this snapshot is 15, so a higher bar would make A unreachable.',
@@ -1139,7 +1143,9 @@ export function buildBoard(
   rangeQuantiles: { p10: number; p25: number; p75: number; p90: number },
   valueFitFn: (peers: Peer[], cols?: number[]) => RidgeFit,
 ): { board: BoardRow[]; selection: SelectionSummary } {
-  const tokenized = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
+  // Family flags use the same "records a token" definition as the odds
+  // training set (not pre-token), so board scoring and training agree.
+  const tokenized = snapshot.protocols.filter((p) => !isPreToken(p));
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {

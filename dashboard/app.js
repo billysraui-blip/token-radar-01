@@ -1,6 +1,4 @@
-/* Token Radar v1.3. Reads window.RADAR (data.js beside dashboard/). Static, no
-network. Works for any valid board; v1.3 panels hide when fields are absent.
-Implied value = if-launches x token odds (expected value). */
+/* Token Radar. Reads window.RADAR; static, no network. */
 (function () {
 'use strict';
 var DATA = window.RADAR || null;
@@ -51,8 +49,7 @@ function bandOf(r) {
  var l = lowOf(r), h = highOf(r);
  return l !== null && h !== null ? [l, h] : null;
 }
-/* Farm economics: row fields when present, else the same formula client-side.
-v1.3 verdicts are after carry (deposit x 4% T-bill x weeks/52). */
+/* Farm economics: row fields when present, else the same formula. */
 var ECON = { dropShare: 0.075, hurdle: 25, carryRate: 0.04, weeks: 12 };
 var GAS = { arbitrum: 0.25, optimism: 0.25, base: 0.15, blast: 0.2, bsc: 0.1, polygon: 0.05, avalanche: 0.3, solana: 0.05, ethereum: 3, other: 1 };
 var CHEAP = ['arbitrum', 'optimism', 'base', 'blast', 'bsc', 'polygon', 'avalanche', 'solana', 'ethereum'];
@@ -85,9 +82,8 @@ function compsOf(r) {
   return { name: c.name || c.slug || 'peer', slug: c.slug || '', tvl: typeof c.tvl_usd === 'number' ? c.tvl_usd : null, mcap: typeof c.mcap_usd === 'number' ? c.mcap_usd : null };
  });
 }
-/* Browser refit: ridge (lambda 1, slopes only) + shrunk category effects on
-DATA.train.value_peers; logistic Newton (L2 1) on DATA.train.odds_peers.
-Recomputes every implied value; totals + FNV checksum are compared below. */
+/* Browser refit: ridge + logistic Newton on DATA.train; family flags from the
+ledger's token slugs (the same token set the server scores with). */
 function solve(aIn, bIn) {
  var n = bIn.length, a = aIn.map(function (r) { return r.slice(); }), b = bIn.slice(), c, r, k, p, f, t, u, s;
  for (c = 0; c < n; c++) {
@@ -188,6 +184,9 @@ function fitLogistic(rows, st) {
  return { beta: beta, base: base, rates: rates };
 }
 var REFIT = null;
+var TOK = [];
+LEDGER.forEach(function (l) { if (l.token) TOK.push(l.slug); });
+function famOf(s) { var t = s.split('-')[0], i, q; for (i = 0; i < TOK.length; i++) { q = TOK[i]; if (q === s) continue; if (q.split('-')[0] === t) return 1; if (s.indexOf(q + '-') === 0 || q.indexOf(s + '-') === 0) return 1; } return 0; }
 function runRefit() {
  try {
   var T = DATA.train;
@@ -207,7 +206,7 @@ function runRefit() {
    pred += fit.catFx[catOf(r)] !== undefined ? fit.catFx[catOf(r)] : fit.gm;
    var raw = Math.pow(10, pred);
    var ifL = Math.max(1, Math.round(Math.min(Math.max(raw, Math.max(1, 0.002 * r.tvl_usd)), 5 * r.tvl_usd)));
-   var prow = { age: r.age_days == null ? 365 : r.age_days, tvl: r.tvl_usd, chg: r.change_7d, nCh: chainsOf(r).length, fam: 0, slugLen: r.slug.length, cat: catOf(r) };
+   var prow = { age: r.age_days == null ? 365 : r.age_days, tvl: r.tvl_usd, chg: r.change_7d, nCh: chainsOf(r).length, fam: famOf(r.slug), slugLen: r.slug.length, cat: catOf(r) };
    var dr = odRow(prow, st, of.base, of.rates), z = 0;
    for (i = 0; i < dr.length; i++) z += of.beta[i] * dr[i];
    total += Math.max(1, Math.round(ifL * sig(z)));
@@ -401,9 +400,7 @@ function syncSortSelect() {
  var M = { implied: 'implied', nethour: 'nethour', odds: 'odds', age: 'age', tvl: 'tvl' };
  sel.value = state.sort === 'rank' ? (state.dir > 0 ? 'rank' : 'other') : (M[state.sort] && state.dir < 0 ? M[state.sort] : 'other');
 }
-/* Size curve (detail): log10(TVL) vs log10(market cap) for the closest tokenized
-peers, the fitted ridge line at this protocol's chains/age/growth plus its
-category effect, and the protocol at its if-launches value. Pure SVG. */
+/* Size curve (detail): log TVL vs log mcap, fitted ridge line, protocol at if-launches. */
 function sizeCurveSvg(r) {
  var comps = compsOf(r).filter(function (c) { return c.tvl && c.mcap; });
  var beta = (DATA.ridge || {}).beta || [], model = (r.model && typeof r.model === 'object') ? r.model : {};
@@ -429,7 +426,6 @@ function sizeCurveSvg(r) {
  s += '<text x="' + (W / 2) + '" y="' + (H - 4) + '" fill="#93a0b8" font-size="11" text-anchor="middle">TVL (log)</text>';
  return s + '</svg>';
 }
-/* Sensitivity 5x4: net after carry by deposit x drop share (12 weeks). */
 function sensitivityTable(r) {
  var deps = [1000, 3000, 7500, 15000], shares = [0.03, 0.05, 0.075, 0.10, 0.15];
  var gas = Math.round(18 * gasRate(r) * 100) / 100;
@@ -446,7 +442,6 @@ function sensitivityTable(r) {
  });
  return s + '</tbody></table></div><p style="color:var(--muted);font-size:12px;margin-top:6px">Net after carry (gas $' + gas + ', 4% carry, 12 weeks).</p>';
 }
-/* What-if sandbox: live recompute of verdict + net/hour. */
 function sandboxCalc(r) {
  var dep = parseFloat($('sb-dep').value), drop = parseFloat($('sb-drop').value) / 100, wks = parseFloat($('sb-wks').value);
  var tx = 6 + wks, gas = Math.round(tx * gasRate(r) * 100) / 100;
@@ -608,7 +603,7 @@ function showMethod() {
   + '<strong>MARGINAL</strong> means net positive before carry, anything at or below $0 is <strong>SKIP</strong>. '
   + 'At the $150 / $100 / $50 plan minimum the verdict would read ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
   + ob
-  + (cal ? '<h3>Odds calibration — predicted vs actual</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed = perfect calibration. n≈31 per bin.</p><div style="max-width:560px">' + cal + '</div>' : '')
+  + (cal ? '<h3>Odds calibration — predicted vs actual</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed = perfect calibration. n≈54 per bin.</p><div style="max-width:560px">' + cal + '</div>' : '')
   + courtsHtml()
   + '<h3>Limitations</h3><ul>'
   + '<li>Modest fit: roughly a quarter to a third of log market-cap variance explained; residual spread ~0.85 log<sub>10</sub>.</li>'

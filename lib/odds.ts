@@ -33,7 +33,7 @@ import { fnv1a, round4, sigmoid, solveLinear } from './numeric.ts';
 export interface OddsPeer {
   slug: string;
   category: string;
-  /** 1 when the protocol records a token (positive market cap), else 0. */
+  /** 1 when the protocol records a token (a gecko_id or symbol is recorded; a market cap of exactly 0 counts as missing, so no positive market cap is required), else 0. */
   y: number;
   age_days: number;
   tvl_usd: number;
