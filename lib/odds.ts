@@ -147,6 +147,12 @@ function logLik(X: number[][], y: number[], beta: number[]): number {
  * improves by less than 1e-9 or the iteration cap is reached.
  */
 export function fitLogistic(rows: OddsPeer[], stage: number): OddsFit {
+  if (rows.length === 0) {
+    // No training peers (e.g. an empty snapshot): a neutral intercept-only
+    // fit, so the caller still scores and the board gate — not an uncaught
+    // throw — decides the run. A 0-row board is refused by boardIssue.
+    return { stage: 0, beta: [0], base_rate: 0.5, category_rates: {}, peer_count: 0 };
+  }
   const baseRate = rows.length > 0 ? rows.reduce((s, r) => s + r.y, 0) / rows.length : 0.5;
   const base = Math.min(1 - 1e-6, Math.max(1e-6, baseRate));
   const rates = categoryRatesOf(rows, base);
