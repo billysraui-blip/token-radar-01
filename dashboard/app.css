@@ -134,3 +134,5 @@ tbody tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .count{margin-left:0}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.top1 .range .vals b{font-size:19px;color:var(--accent)}
+.detail-grid dd.big-value{font-size:20px;color:var(--accent)}

@@ -515,6 +515,8 @@ export const ASSUMPTIONS: string[] = [
   'ASSUMPTION: farm plans describe on-chain actions that may qualify for a future distribution; no points program is claimed, because the snapshot carries no such field.',
   'ASSUMPTION: the early board is the top pre-token protocols below the $50M floor by TVL. 138 pass every filter; 22 further rows are pre-token below-floor protocols whose only exclusion was their category (bridge / liquid staking / CEX), counted separately as tier 2 — the versioned / wrapped / staked name filter is never relaxed.',
   'ASSUMPTION: confidence A needs 12+ same-category traded peers, complete data and a small category effect; B needs 6+ peers. The largest category peer count in this snapshot is 15, so a higher bar would make A unreachable.',
+  'ASSUMPTION: confidence grades A-D measure data coverage (same-category peer count and field completeness), not confidence in the value itself. The 80% range is about 0.084x to 11.9x the point estimate, so neighbouring ranks are not statistically distinguishable by value alone.',
+  'ASSUMPTION: a market cap of exactly 0 in the snapshot is treated as missing (no token recorded); the no-token test is mcap, gecko_id and symbol all absent after that normalisation.',
   'All values are model estimates, not financial advice and not a promise of any distribution.',
 ];
 

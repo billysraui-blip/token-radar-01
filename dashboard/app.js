@@ -251,7 +251,7 @@
       var c = CONF_COLOR[confOf(r)] || '#93a0b8';
       s += '<circle cx="' + X(log10(r.tvl_usd)).toFixed(1) + '" cy="' + Y(log10(r.implied_value_usd)).toFixed(1) + '" r="4" fill="' + c + '" fill-opacity="0.85"><title>' + esc(r.name) + ': TVL ' + fmtUsd(r.tvl_usd) + ', implied ' + fmtUsd(r.implied_value_usd) + '</title></circle>';
     });
-    s += '</svg><p style="color:var(--muted);font-size:12px;margin:6px 0 4px">Dot colour = confidence: '
+    s += '</svg><p style="color:var(--muted);font-size:12px;margin:6px 0 4px">Dot colour = data coverage: '
       + '<span style="color:#2dd4bf">A</span> · <span style="color:#7aa7ff">B</span> · '
       + '<span style="color:#f0b429">C</span> · <span style="color:#f26d6d">D</span>. '
       + 'Implied value grows sublinearly with TVL — big TVL does not mean a proportionally big token.</p>';
@@ -321,7 +321,7 @@
     if (state.tvlMax !== null) chips.push(['tvlMax', 'TVL ≤ ' + fmtUsd(state.tvlMax)]);
     if (state.valMin !== null) chips.push(['valMin', 'Implied ≥ ' + fmtUsd(state.valMin)]);
     if (state.valMax !== null) chips.push(['valMax', 'Implied ≤ ' + fmtUsd(state.valMax)]);
-    activeConf().forEach(function (c) { chips.push(['conf:' + c, 'Confidence ' + c]); });
+    activeConf().forEach(function (c) { chips.push(['conf:' + c, 'Coverage ' + c]); });
     if (state.effort !== 'all') chips.push(['effort', 'Effort: ' + state.effort]);
     if (state.risk !== 'all') chips.push(['risk', 'Risk: ' + state.risk]);
     $('chips').innerHTML = chips.length ? chips.map(function (ch) {
@@ -344,7 +344,7 @@
   /* ---------- board table ---------- */
   var COLS = [
     ['rank', 'Rank'], ['name', 'Protocol'], ['category', 'Category'], ['chain', 'Chain'],
-    ['tvl', 'TVL'], ['change', '7d'], ['implied', 'Implied value'], ['confidence', 'Conf.'], ['effort', 'Effort / risk']
+    ['tvl', 'TVL'], ['change', '7d'], ['implied', 'Implied value'], ['confidence', 'Coverage'], ['effort', 'Effort / risk']
   ];
   function rangeBar(r, glo) {
     var lo = lowOf(r), hi = highOf(r), v = r.implied_value_usd;
@@ -394,7 +394,7 @@
         var risks = risksOf(r);
         var chg = r.change_7d === null || r.change_7d === undefined ? 'n/a' : fmtPct(r.change_7d);
         var chgCls = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
-        return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">'
+        return '<tr data-slug="' + esc(r.slug) + '" tabindex="0"' + (r.rank === 1 ? ' class="top1"' : '') + '>'
           + '<td class="num">' + r.rank + '</td>'
           + '<td><div class="name"><b>' + esc(r.name) + '</b><span>' + esc(r.slug) + '</span></div></td>'
           + '<td>' + esc(catOf(r)) + '</td>'
@@ -451,13 +451,29 @@
       + ' · slug ' + esc(r.slug) + ' · no token on record</p>';
     h += '<dl class="detail-grid">'
       + '<div><dt>TVL</dt><dd>' + fmtUsd(r.tvl_usd) + '</dd></div>'
-      + '<div><dt>Implied value</dt><dd>' + fmtUsd(r.implied_value_usd) + '</dd></div>'
+      + '<div><dt>Implied value</dt><dd class="big-value">' + fmtUsd(r.implied_value_usd) + '</dd></div>'
       + '<div><dt>Range (low – high)</dt><dd>' + fmtUsd(lowOf(r)) + ' – ' + fmtUsd(highOf(r)) + '</dd></div>'
-      + '<div><dt>Confidence</dt><dd>' + (conf || '–') + '</dd></div>'
+      + '<div><dt>Data coverage</dt><dd>' + (conf || '–') + ' (' + (model.peer_category_count || 0) + ' peers)</dd></div>'
       + '<div><dt>7-day change</dt><dd>' + fmtPct(r.change_7d) + '</dd></div>'
       + '<div><dt>Age with no token</dt><dd>' + fmtAge(r.age_days) + '</dd></div>'
       + '<div><dt>Effort / capital / hold</dt><dd>' + esc(effortOf(r) || '—') + ' · $' + capitalOf(r) + ' · ' + holdOf(r) + 'd</dd></div>'
       + '<div><dt>Rank</dt><dd>#' + r.rank + ' of ' + ROWS.length + '</dd></div></dl>';
+    h += '<h3 id="farm-plan">Farm plan — ' + steps.length + ' steps</h3>';
+    if (steps.length) {
+      h += '<ol class="steps">' + steps.map(function (s) {
+        var at = s.text.indexOf(' Cost: ');
+        var action = at >= 0 ? s.text.slice(0, at) : s.text;
+        var tail = at >= 0 ? s.text.slice(at + 1) : '';
+        if (s.cost) tail = (tail ? tail + ' ' : '') + 'Cost: ' + s.cost + '.';
+        if (s.time) tail = (tail ? tail + ' ' : '') + 'Time: ' + s.time + '.';
+        return '<li><b>' + esc(action) + '</b>' + (tail ? '<span class="cost">' + esc(tail) + '</span>' : '') + '</li>';
+      }).join('') + '</ol>';
+    } else {
+      h += '<p style="color:var(--muted)">No farm plan in this dataset.</p>';
+    }
+    h += '<p style="color:var(--muted);font-size:13px;margin-top:10px">Cadence: one qualifying action a week; '
+      + 'hold at least ' + holdOf(r) + ' days. Never pay to claim, never approve unlimited spending, '
+      + 'never interact with an unverified contract.</p>';
     h += '<h3>Implied value — how this number is built</h3>';
     h += '<div style="max-width:560px">' + rangeBar(r, { lo: gloLo, hi: gloHi }) + '</div>';
     h += '<p style="color:var(--muted);font-size:13px;margin-top:8px">Range is the model&rsquo;s 80% interval. '
@@ -483,22 +499,6 @@
     h += '<p class="assump"><strong>Assumption:</strong> the token, if launched, would price near the '
       + 'median market value of its closest tokenized peers at similar TVL. That is an assumption, '
       + 'not a fact — see “How it&rsquo;s valued”.</p>';
-    h += '<h3 id="farm-plan">Farm plan — ' + steps.length + ' steps</h3>';
-    if (steps.length) {
-      h += '<ol class="steps">' + steps.map(function (s) {
-        var at = s.text.indexOf(' Cost: ');
-        var action = at >= 0 ? s.text.slice(0, at) : s.text;
-        var tail = at >= 0 ? s.text.slice(at + 1) : '';
-        if (s.cost) tail = (tail ? tail + ' ' : '') + 'Cost: ' + s.cost + '.';
-        if (s.time) tail = (tail ? tail + ' ' : '') + 'Time: ' + s.time + '.';
-        return '<li><b>' + esc(action) + '</b>' + (tail ? '<span class="cost">' + esc(tail) + '</span>' : '') + '</li>';
-      }).join('') + '</ol>';
-    } else {
-      h += '<p style="color:var(--muted)">No farm plan in this dataset.</p>';
-    }
-    h += '<p style="color:var(--muted);font-size:13px;margin-top:10px">Cadence: one qualifying action a week; '
-      + 'hold at least ' + holdOf(r) + ' days. Never pay to claim, never approve unlimited spending, '
-      + 'never interact with an unverified contract.</p>';
     h += '<h3>Risks</h3><div class="flags">'
       + (risks.length ? risks.map(function (f) { return '<span class="pill">' + esc(f) + '</span>'; }).join('') : '<span class="pill">Smart contract</span>')
       + '</div>';
@@ -530,11 +530,17 @@
 
   /* ---------- method page ---------- */
   function showMethod() {
-    var m = DATA.model || {};
-    var extra = Object.keys(m).length ? '<h3>Model constants in this build</h3><div class="kv">'
-      + Object.keys(m).map(function (k) {
-        return '<div><span>' + esc(k.replace(/_/g, ' ')) + '</span><b>' + fmtModelValue(k, m[k]) + '</b></div>';
-      }).join('') + '</div>' : '';
+    var rg = (typeof DATA !== 'undefined' && DATA) ? (DATA.ridge || null) : null;
+    var extra = '';
+    if (rg && Array.isArray(rg.features) && Array.isArray(rg.beta)) {
+      extra = '<h3>Model constants in this build</h3><div class="kv">'
+        + rg.features.map(function (f, i) {
+          return '<div><span>' + esc(f) + '</span><b>' + fmtModelValue('beta', rg.beta[i]) + '</b></div>';
+        }).join('')
+        + ['lambda', 'resid_sd', 'r2', 'peer_count'].map(function (k) {
+          return '<div><span>' + esc(k.replace(/_/g, ' ')) + '</span><b>' + fmtModelValue(k, rg[k]) + '</b></div>';
+        }).join('') + '</div>';
+    }
     $('method-body').innerHTML =
       '<p>Implied value is a <strong>ridge regression</strong> fitted on the snapshot&rsquo;s own '
       + 'tokenized peers — protocols that already trade. The model predicts log<sub>10</sub>(market cap) '
@@ -546,19 +552,27 @@
       + '<li>Number of chains the protocol runs on</li><li>Age since first listing (days with no token)</li>'
       + '<li>7-day TVL change, winsorized so one spike cannot dominate</li>'
       + '<li>Category, through the shrunk residual adjustment</li></ul>'
-      + '<h3>Range and confidence</h3><p>The 80% range is the point estimate &plusmn; 1.28 &times; the '
+      + '<h3>Range and data coverage</h3><p>The 80% range is the point estimate &plusmn; 1.28 &times; the '
       + 'residual standard deviation (in log<sub>10</sub>), clamped to [0.2% of TVL, 5&times; TVL]. '
-      + 'Confidence grades: <strong>A</strong> — many same-category peers and complete data; '
-      + '<strong>B</strong> — a solid peer count; <strong>C</strong> — few peers or a missing field; '
-      + '<strong>D</strong> — extreme TVL or several missing fields. Wide ranges are honest, not a bug: '
-      + 'the model explains only part of market value.</p>'
+      + 'With a residual SD of 0.84 that is &plusmn;1.07 in log<sub>10</sub> — roughly <strong>0.084&times; to '
+      + '11.9&times;</strong> the point estimate. Neighbouring ranks cannot be told apart by value alone: '
+      + 'the ranking is the model&rsquo;s point estimate, not a measurement.</p>'
+      + '<p><strong>Grades A–D measure data coverage, not confidence in the value.</strong> '
+      + '<strong>A</strong> — 12+ same-category traded peers, complete data and a category effect under '
+      + '0.35 log<sub>10</sub> in absolute value; <strong>B</strong> — 6+ peers and at most one missing '
+      + 'field; <strong>C</strong> — few peers or a missing field (the default); <strong>D</strong> — two '
+      + 'or more missing fields, or extreme TVL (&ge;$10B or &lt;$5M). A grade-A row still carries the '
+      + 'wide range above — its data is more complete, not its value more precise.</p>'
+      + '<p>22 of the 200 rows are tier 2: pre-token protocols below the floor whose only failed filter '
+      + 'was their category (bridge, liquid staking or CEX). The name filter was never relaxed, and all '
+      + 'three pass the same no-token test (market cap, gecko_id and symbol all absent).</p>'
       + '<p class="assump"><strong>ASSUMPTION:</strong> a token, if launched, would price near the median '
       + 'market value of its closest tokenized peers at similar TVL. <strong>ASSUMPTION:</strong> past '
       + 'peer pricing is a usable guide to a future launch. Neither is a fact.</p>'
       + '<h3>Limitations — read before trusting any number</h3><ul>'
       + '<li>Fit quality is modest: on this snapshot the regression explains roughly a quarter to a third '
       + 'of log market-cap variance (R&sup2; &asymp; 0.28 with category effects). Residual spread is about '
-      + '0.85 in log<sub>10</sub> — roughly a 7&times; spread either way.</li>'
+      + '0.85 in log<sub>10</sub> — the 80% interval spans roughly 12&times; either way.</li>'
       + '<li>TVL is not value: bridges, custodians and high-TVL/low-fee protocols systematically price below the line.</li>'
       + '<li>Market caps move; the snapshot is one day (' + esc(DATA.as_of || 'n/a') + '). A launch months later faces a different market.</li>'
       + '<li>Nothing here says a token will exist. Many ranked protocols may never launch one.</li></ul>'
@@ -655,6 +669,7 @@
           });
         }
       });
+      setView('board');
       readControls();
       renderBoard();
     }
@@ -689,6 +704,7 @@
       if (e.key === 'Escape' && state.view === 'detail') setView('board');
     });
     applyHash();
+    window.addEventListener('hashchange', applyHash);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
