@@ -1,0 +1,130 @@
+// Token launch radar — entrypoint for token-radar-01 (Node 22, stdlib only).
+//
+// Reads the sealed snapshot from $MAKEFUN_INPUT_DIR (or --input), scores it with
+// the ridge model in lib/model.ts, and writes the ranked board to
+// $MAKEFUN_OUTPUT_DIR: board.json, data.js (window.RADAR), the dashboard/ and
+// screenshots/ trees, and dossier.json via the vendored make.fun library.
+//
+// No network, no clock, no randomness: the only date used is the snapshot's own
+// as_of, so two runs on the same input write byte-identical output. A snapshot
+// with corrupt rows is scored with those rows skipped and counted, never a crash;
+// a board the gate would refuse stops the run with exit 1 before anything is
+// written. Run locally as:
+//   mkdir -p /tmp/radar-out && MAKEFUN_OUTPUT_DIR=/tmp/radar-out node main.ts --input <snapshot.json>
+
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { boardIssue, buildRadar, dataScript, parseSnapshot, SnapshotError } from './lib/model.ts';
+import { buildDossier } from './vendor/makefun-board.ts';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+
+/** The dossier text cap the gate's dossier_matches row is built with. */
+const TEXT_MAX_BYTES = 65_536;
+const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
+const DASHBOARD_CAPS = { max_files: 400, max_bytes: 4_194_304 };
+
+/** --name <value> (or --name=<value>) out of the arguments, else the fallback. */
+function arg(name: string, fallback: string): string {
+  const at = process.argv.indexOf(`--${name}`);
+  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
+  const withEquals = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return withEquals === undefined ? fallback : withEquals.slice(name.length + 3);
+}
+
+const inputArg = arg('input', process.env.MAKEFUN_INPUT_DIR ?? '/input');
+const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
+if (!existsSync(inputFile)) {
+  process.stderr.write(`token radar: no snapshot at ${inputFile}: pass --input <snapshot.json|directory> or set MAKEFUN_INPUT_DIR\n`);
+  process.exit(2);
+}
+const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+
+let snapshot;
+try {
+  snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
+} catch (err) {
+  if (err instanceof SnapshotError) {
+    process.stderr.write(`token radar: ${err.message}\n`);
+    process.exit(2);
+  }
+  throw err;
+}
+
+const { board, radar } = buildRadar(snapshot);
+const issue = boardIssue(board, snapshot);
+if (issue !== null) {
+  process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
+  process.exit(1);
+}
+
+mkdirSync(out, { recursive: true });
+chmodSync(out, 0o755);
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ridge })}\n`);
+chmodSync(join(out, 'board.json'), 0o644);
+writeFileSync(join(out, 'data.js'), dataScript(radar));
+chmodSync(join(out, 'data.js'), 0o644);
+
+/** Copy a directory tree of regular files into `to`, skipping dot names. Returns the files copied. */
+function copyTree(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
+  const copied: string[] = [];
+  const walk = (srcDir: string, dstDir: string): void => {
+    mkdirSync(dstDir, { recursive: true });
+    chmodSync(dstDir, 0o755);
+    for (const name of readdirSync(srcDir)) {
+      if (name.startsWith('.')) continue;
+      const src = join(srcDir, name);
+      const dst = join(dstDir, name);
+      const st = statSync(src);
+      if (st.isDirectory()) walk(src, dst);
+      else if (st.isFile()) {
+        copyFileSync(src, dst);
+        // Files copied from read-only /bot carry its read-only mode; the
+        // output tree must be plain 0644 files, whatever the umask is.
+        chmodSync(dst, 0o644);
+        copied.push(name);
+      }
+    }
+  };
+  walk(from, to);
+  return copied;
+}
+
+const dashFiles = copyTree(join(here, 'dashboard'), join(out, 'dashboard'));
+const shots = copyTree(join(here, 'screenshots'), join(out, 'screenshots'));
+
+// The dossier is built from the dashboard and its screenshots, so it is written
+// only when both are present in this repository (the dashboard builder lands
+// them separately). Skipping it is a warning, not a failure: the board and the
+// data are complete either way, and the gate's dossier row is checked once the
+// dashboard and screenshots exist.
+if (dashFiles.length > 0 && shots.length > 0) {
+  try {
+    writeFileSync(
+      join(out, 'dossier.json'),
+      buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: DASHBOARD_CAPS }),
+    );
+    chmodSync(join(out, 'dossier.json'), 0o644);
+  } catch (err) {
+    process.stderr.write(`token radar: dossier failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+} else {
+  process.stderr.write(
+    `token radar: warning: dossier.json skipped (${dashFiles.length} dashboard files, ${shots.length} screenshots copied): ` +
+      'add dashboard/ and screenshots/ to the repository and rerun to write it\n',
+  );
+}
+
+process.stdout.write(
+  `token radar: ${snapshot.protocols.length} protocols read (${snapshot.audit.duplicates} duplicates, ` +
+    `${snapshot.audit.invalid_tvl} invalid TVL, ${snapshot.audit.invalid_rows} invalid rows skipped), ` +
+    `${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored ` +
+    `(${radar.early_size} early, ${radar.live_size} live set aside)\n` +
+    `token radar: ridge R2 ${radar.ridge.r2} on ${radar.ridge.peer_count} peers, residual SD ${radar.ridge.resid_sd} log10\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} ` +
+    `(${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images)` +
+    `${dashFiles.length > 0 && shots.length > 0 ? ` and ${join(out, 'dossier.json')}` : ''}\n`,
+);
