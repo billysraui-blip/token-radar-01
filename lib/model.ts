@@ -18,8 +18,8 @@
 // and data completeness. All values are ESTIMATES of this model, under the
 // assumptions written in the dashboard's "How it's valued" page and in data.js.
 
-import { farmPlan } from './farm.ts';
-import type { FarmOutcome } from './farm.ts';
+import { ECONOMICS, cheapestChain, farmEconomics, farmPlan } from './farm.ts';
+import type { FarmEconomics, FarmOutcome } from './farm.ts';
 
 /** One protocol entry of the sealed snapshot. */
 export interface SnapshotProtocol {
@@ -173,6 +173,7 @@ export interface Peer {
   category: string | null;
   tvl_usd: number;
   mcap_usd: number;
+  listed_at: string | null;
   x: number[];
   y: number;
 }
@@ -192,26 +193,15 @@ export interface RidgeFit {
 }
 
 /**
- * Fit the ridge model on the snapshot's traded protocols (positive market cap and
- * positive TVL). Falls back gracefully when peers are scarce: with fewer than ten
- * peers the coefficients stay at a neutral prior (intercept only, log-TVL slope
- * 0.5) and the category effects are zero, so scoring still proceeds.
+ * Fit the ridge model on a peer list. `cols` is the feature subset used
+ * (always including the intercept, column 0); the full model uses all five.
+ * The returned beta is length five, with zero in any column not fitted, so the
+ * same prediction code scores every fit. Falls back gracefully when peers are
+ * scarce: with fewer than ten peers the coefficients stay at a neutral prior
+ * (intercept only, log-TVL slope 0.5) and the category effects are zero, so
+ * scoring still proceeds.
  */
-export function fitRidge(snapshot: Snapshot): RidgeFit {
-  const peers: Peer[] = [];
-  for (const p of snapshot.protocols) {
-    if (p.mcap_usd === null || p.mcap_usd <= 0) continue;
-    if (!(p.tvl_usd > 0) || !Number.isFinite(p.tvl_usd)) continue;
-    peers.push({
-      slug: p.slug,
-      name: p.name,
-      category: p.category,
-      tvl_usd: p.tvl_usd,
-      mcap_usd: p.mcap_usd,
-      x: featuresOf(p, snapshot.as_of),
-      y: log10(p.mcap_usd),
-    });
-  }
+export function fitRidgeFromPeers(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4]): RidgeFit {
   const dim = 5;
   const featureMean = new Array<number>(dim).fill(0);
   const featureSd = new Array<number>(dim).fill(1);
@@ -223,19 +213,23 @@ export function fitRidge(snapshot: Snapshot): RidgeFit {
     featureSd[j] = Math.sqrt(variance) > 1e-9 ? Math.sqrt(variance) : 1;
   }
 
-  let beta: number[] = [0, 0.5, 0, 0, 0];
+  const betaFull: number[] = [0, 0.5, 0, 0, 0];
   if (peers.length >= 10) {
-    const xtx: number[][] = Array.from({ length: dim }, () => new Array<number>(dim).fill(0));
-    const xty: number[] = new Array<number>(dim).fill(0);
+    const k = cols.length;
+    const xtx: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    const xty: number[] = new Array<number>(k).fill(0);
     for (const peer of peers) {
-      for (let i = 0; i < dim; i++) {
-        xty[i]! += peer.x[i]! * peer.y;
-        for (let j = 0; j < dim; j++) xtx[i]![j]! += peer.x[i]! * peer.x[j]!;
+      for (let a = 0; a < k; a++) {
+        const i = cols[a]!;
+        xty[a]! += peer.x[i]! * peer.y;
+        for (let b = 0; b < k; b++) xtx[a]![b]! += peer.x[i]! * peer.x[cols[b]!]!;
       }
     }
-    for (let i = 1; i < dim; i++) xtx[i]![i]! += MODEL.lambda;
-    beta = solveLinear(xtx, xty);
+    for (let a = 1; a < k; a++) xtx[a]![a]! += MODEL.lambda;
+    const betaSub = solveLinear(xtx, xty);
+    for (let a = 0; a < k; a++) betaFull[cols[a]!] = betaSub[a]!;
   }
+  const beta = betaFull;
 
   // Category effect: median ridge residual per category, shrunk toward the global
   // median residual by n / (n + 8). Rare categories are pulled to the global value.
@@ -290,6 +284,186 @@ export function fitRidge(snapshot: Snapshot): RidgeFit {
     featureMean,
     featureSd,
     peers,
+  };
+}
+
+/**
+ * Fit the ridge model on the snapshot's traded protocols (positive market cap and
+ * positive TVL). See fitRidgeFromPeers for the fit itself.
+ */
+export function fitRidge(snapshot: Snapshot): RidgeFit {
+  const peers: Peer[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.mcap_usd <= 0) continue;
+    if (!(p.tvl_usd > 0) || !Number.isFinite(p.tvl_usd)) continue;
+    peers.push({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      mcap_usd: p.mcap_usd,
+      listed_at: p.listed_at,
+      x: featuresOf(p, snapshot.as_of),
+      y: log10(p.mcap_usd),
+    });
+  }
+  return fitRidgeFromPeers(peers);
+}
+
+/** The model's log10 prediction for one feature vector under a fit. */
+export function predictLog10(x: number[], category: string | null, fit: RidgeFit): number {
+  let pred = 0;
+  for (let i = 0; i < 5; i++) pred += fit.beta[i]! * x[i]!;
+  pred += fit.categoryEffect.get(category ?? 'Uncategorized') ?? fit.globalMedianResidual;
+  return pred;
+}
+
+// ---------------------------------------------------------------- validation
+//
+// Honest out-of-sample checks, computed from the snapshot's own 128 traded
+// peers — nothing here is assumed or hand-written:
+//   (a) leave-one-out: refit the ridge (coefficients AND category effects) on
+//       the other 127 peers and predict the held-out one; miss factor is
+//       10^|log10 error|, so x2 means the prediction was half or double.
+//   (b) walk-forward: split the dated peers at the median listed_at; fit on
+//       the older half, test on the newer half. Peers with no listed_at are
+//       excluded from this check and counted.
+//   (c) range honesty: for each peer, does its actual market cap fall inside
+//       its own leave-one-out prediction +/- 1.28 x that refit's residual SD
+//       (the model's 80% interval)? A calibrated 80% interval lands near 80%.
+//   (d) terms kept: leave-one-term-out — refit the whole leave-one-out loop
+//       with one slope column removed; a term is kept when removing it makes
+//       the median LOO miss worse. The model itself is NOT changed by this
+//       diagnostic: it only reports which terms earn their keep.
+
+/** One validation number set for the fitted model. */
+export interface ModelValidation {
+  loo: {
+    n: number;
+    median_miss_factor: number;
+    mean_abs_log10_error: number;
+    median_abs_log10_error: number;
+  };
+  walk_forward: {
+    train_n: number;
+    test_n: number;
+    excluded_no_date: number;
+    split_date: string | null;
+    median_miss_factor: number | null;
+    mean_abs_log10_error: number | null;
+  };
+  range_honesty: {
+    n: number;
+    in_range: number;
+    pct_in_range: number;
+    z: number;
+  };
+  terms: {
+    kept: string[];
+    dropped: string[];
+    total: number;
+    method: string;
+  };
+}
+
+const FEATURE_NAMES = ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'];
+
+/** Median miss factor and mean absolute log10 error of a leave-one-out loop. */
+function looStats(peers: Peer[], cols: number[]): { errors: number[]; residSds: number[] } {
+  const errors: number[] = [];
+  const residSds: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const held = peers[i]!;
+    const rest = peers.filter((_, j) => j !== i);
+    const fit = fitRidgeFromPeers(rest, cols);
+    errors.push(held.y - predictLog10(held.x, held.category, fit));
+    residSds.push(fit.residSd);
+  }
+  return { errors, residSds };
+}
+
+function missFactor(absLogErr: number): number {
+  return Math.pow(10, absLogErr);
+}
+
+/** The honest validation of a fit, computed from the fit's own peers. */
+export function validateModel(fit: RidgeFit): ModelValidation {
+  const peers = fit.peers;
+
+  // (a) Leave-one-out, full model.
+  const loo = looStats(peers, [0, 1, 2, 3, 4]);
+  const absErrs = loo.errors.map((e) => Math.abs(e)).sort((a, b) => a - b);
+  const meanAbs = absErrs.length > 0 ? absErrs.reduce((s, v) => s + v, 0) / absErrs.length : 0;
+  const medianAbs = median(absErrs);
+  const medianMiss = missFactor(medianAbs);
+
+  // (c) Range honesty, on the same LOO predictions: each peer against its own
+  // refit's 80% interval.
+  let inRange = 0;
+  for (let i = 0; i < peers.length; i++) {
+    if (Math.abs(loo.errors[i]!) <= MODEL.range_z * loo.residSds[i]!) inRange++;
+  }
+
+  // (b) Walk-forward: dated peers split at the median listed_at; fit on the
+  // older half, test on the newer half. Peers with no listed_at are excluded
+  // from this check and counted, never silently assigned a date.
+  const dated = peers.filter(
+    (peer) => peer.listed_at !== null && /^\d{4}-\d{2}-\d{2}/.test(peer.listed_at),
+  );
+  const sorted = [...dated].sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : 0));
+  const half = Math.floor(sorted.length / 2);
+  const train = sorted.slice(0, half);
+  const test = sorted.slice(half);
+  let walkForward: ModelValidation['walk_forward'] = {
+    train_n: train.length,
+    test_n: test.length,
+    excluded_no_date: peers.length - dated.length,
+    split_date: train.length > 0 ? train[train.length - 1]!.listed_at : null,
+    median_miss_factor: null,
+    mean_abs_log10_error: null,
+  };
+  if (train.length >= 10 && test.length >= 1) {
+    const trainFit = fitRidgeFromPeers(train);
+    const testAbs = test.map((peer) => Math.abs(peer.y - predictLog10(peer.x, peer.category, trainFit)));
+    const testMean = testAbs.reduce((s, v) => s + v, 0) / testAbs.length;
+    walkForward = {
+      ...walkForward,
+      median_miss_factor: round4(missFactor(median(testAbs))),
+      mean_abs_log10_error: round4(testMean),
+    };
+  }
+
+  // (d) Terms kept: leave-one-term-out LOO median miss per slope column.
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (let col = 1; col <= 4; col++) {
+    const cols = [0, 1, 2, 3, 4].filter((c) => c !== col);
+    const reduced = looStats(peers, cols);
+    const reducedMedian = median(reduced.errors.map((e) => Math.abs(e)));
+    if (reducedMedian > medianAbs) kept.push(FEATURE_NAMES[col]!);
+    else dropped.push(FEATURE_NAMES[col]!);
+  }
+
+  return {
+    loo: {
+      n: peers.length,
+      median_miss_factor: round4(medianMiss),
+      mean_abs_log10_error: round4(meanAbs),
+      median_abs_log10_error: round4(medianAbs),
+    },
+    walk_forward: walkForward,
+    range_honesty: {
+      n: peers.length,
+      in_range: inRange,
+      pct_in_range: peers.length > 0 ? round4((100 * inRange) / peers.length) : 0,
+      z: MODEL.range_z,
+    },
+    terms: {
+      kept,
+      dropped,
+      total: 5,
+      method: 'Leave-one-term-out: a slope term is kept when removing it makes the median leave-one-out miss worse. The model is not changed by this check.',
+    },
   };
 }
 
@@ -374,7 +548,7 @@ export function valueProtocol(p: SnapshotProtocol, fit: RidgeFit, asOf: string):
   for (let i = 0; i < 5; i++) ridge += fit.beta[i]! * x[i]!;
   const key = p.category ?? 'Uncategorized';
   const catEffect = fit.categoryEffect.get(key) ?? fit.globalMedianResidual;
-  const pred = ridge + catEffect;
+  const pred = predictLog10(x, p.category, fit);
   const low = Math.max(1, Math.round(Math.pow(10, pred - MODEL.range_z * fit.residSd)));
   const high = Math.round(Math.pow(10, pred + MODEL.range_z * fit.residSd));
   const raw = Math.pow(10, pred);
@@ -455,6 +629,16 @@ export interface BoardRow {
   cadence: string;
   signals_monitored: string[];
   dont_do: string;
+  /** Farm verdict, v1.2: disclosed economics, see lib/farm.ts ECONOMICS. */
+  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
+  net_usd: number;
+  net_per_hour_usd: number;
+  deposit_usd: number;
+  hours_total: number;
+  cost_usd: number;
+  expected_allocation_usd: number;
+  /** Net USD at ECONOMICS.sensitivity_deposits rows x sensitivity_drop_shares columns. */
+  sensitivity_net_usd: number[][];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value. */
@@ -495,6 +679,21 @@ export interface RadarData {
     r2: number;
     peer_count: number;
     features: string[];
+  };
+  validation: ModelValidation;
+  economics: {
+    formula: string;
+    drop_share: number;
+    horizon_weeks: number;
+    hurdle_wage_usd_per_hour: number;
+    tx_count: number;
+    hours_by_effort: Record<string, number>;
+    standard_deposit_by_tier: { high: number; mid: number; low: number };
+    sensitivity_deposits: number[];
+    sensitivity_drop_shares: number[];
+    gas_usd_per_tx: Record<string, number>;
+    verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
+    verdict_top10: { FARM: number; MARGINAL: number; SKIP: number };
   };
   assumptions: string[];
   watchlist_size: number;
@@ -604,7 +803,13 @@ export function buildBoard(snapshot: Snapshot, fit: RidgeFit): { board: BoardRow
   const scored = [...chosen.values()].map((p) => {
     const v = valueProtocol(p, fit, snapshot.as_of);
     const farm: FarmOutcome = farmPlan(p, v.age_days);
-    return { p, v, farm };
+    const econ: FarmEconomics = farmEconomics(
+      v.implied_value_usd,
+      p.tvl_usd,
+      cheapestChain(p.chains),
+      farm.effort,
+    );
+    return { p, v, farm, econ };
   });
   scored.sort((a, b) => b.v.implied_value_usd - a.v.implied_value_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
 
@@ -639,6 +844,14 @@ export function buildBoard(snapshot: Snapshot, fit: RidgeFit): { board: BoardRow
     cadence: s.farm.cadence,
     signals_monitored: s.farm.signals_monitored,
     dont_do: s.farm.dont_do,
+    verdict: s.econ.verdict,
+    net_usd: s.econ.net_usd,
+    net_per_hour_usd: s.econ.net_per_hour_usd,
+    deposit_usd: s.econ.deposit_usd,
+    hours_total: s.econ.hours_total,
+    cost_usd: s.econ.cost_usd,
+    expected_allocation_usd: s.econ.expected_allocation_usd,
+    sensitivity_net_usd: s.econ.sensitivity_net_usd,
   }));
 
   const selection: SelectionSummary = {
@@ -656,13 +869,47 @@ export function buildBoard(snapshot: Snapshot, fit: RidgeFit): { board: BoardRow
   return { board, selection };
 }
 
+/** The validation numbers as assumption strings, so the dashboard's method page states them. */
+export function validationAssumptions(v: ModelValidation): string[] {
+  const wf = v.walk_forward;
+  const wfText = wf.median_miss_factor === null
+    ? `walk-forward could not run (train ${wf.train_n}, test ${wf.test_n})`
+    : `walk-forward (fit on the ${wf.train_n} older dated peers, split ${wf.split_date}, tested on the ${wf.test_n} newer) median miss x${wf.median_miss_factor}, mean log error ${wf.mean_abs_log10_error}`;
+  return [
+    `VALIDATION, computed from the snapshot's ${v.loo.n} traded peers — not assumed: leave-one-out ridge refit (coefficients and category effects refit per peer) median miss x${v.loo.median_miss_factor}, mean absolute log10 error ${v.loo.mean_abs_log10_error}; ${wfText} (${wf.excluded_no_date} peers have no listed_at and are excluded from walk-forward); 80% range honesty ${v.range_honesty.in_range} of ${v.range_honesty.n} peers (${v.range_honesty.pct_in_range}%) fall inside their own leave-one-out 80% interval (a calibrated 80% interval lands near 80%).`,
+    `VALIDATION, terms kept ${v.terms.kept.length} of ${v.terms.total}: ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the leave-one-term-out test (removing them did not worsen the median miss): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
+  ];
+}
+
+/** The economics parameters as assumption strings, built from the same constants the code uses. */
+export function economicsAssumptions(): string[] {
+  const e = ECONOMICS;
+  const gas = Object.entries(e.gas_usd_per_tx)
+    .map(([chain, usd]) => `${chain} $${usd}`)
+    .join(', ');
+  return [
+    `ASSUMPTION: farm verdicts use a disclosed standard position, not the farm plan minimum: $${e.standard_deposit_by_tier.high.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.mid.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.low.toLocaleString('en-US')} by TVL tier (>= $1B / >= $100M / below) — 100x the plan's $150 / $100 / $50 minimum test position, same 3:2:1 tiers. At the minimum position the deposit-scaled allocation is smaller than gas on every row, so a verdict judged on it would read SKIP 200 times and say nothing; the sensitivity grid shows the small-deposit outcome too.`,
+    `ASSUMPTION: expected allocation = ${(e.drop_share * 100).toFixed(1)}% (drop share, assumed — the snapshot has no distribution rule) x implied value x deposit / TVL. The farmer's share of the early-user pool is modelled as their deposit share of TVL: an ASSUMPTION, not a measured quantity. If a launch rewards wallets flat, or by activity rather than deposit share, the allocation is wrong in either direction.`,
+    `ASSUMPTION: costs are gas only: ${e.tx_count} transactions over the ${e.horizon_weeks}-week horizon (6 plan steps + 1 weekly action) at a disclosed per-transaction gas estimate for the protocol's cheapest chain (${gas}). The deposit is capital, not a cost, and is assumed returned in full; impermanent loss, slippage, price moves and any opportunity cost of the deposit are EXCLUDED.`,
+    `ASSUMPTION: hours are hands-on time over the ${e.horizon_weeks}-week horizon by plan effort — Low ${e.hours_by_effort.Low} h, Medium ${e.hours_by_effort.Medium} h, High ${e.hours_by_effort.High} h (setup + one weekly action + exit); passive holding time is not counted. Net = expected allocation - gas cost. Verdict: FARM when net per hour is at least the $${e.hurdle_wage_usd_per_hour}/h hurdle wage, MARGINAL when at least $0, SKIP below $0.`,
+    'ASSUMPTION: the sensitivity grid on each row is net USD at deposits $5,000 / $10,000 / $15,000 (rows) x drop shares 2.5% / 7.5% / 15% (columns), same gas cost as the verdict; it shows where the verdict flips if the position or the drop share differs.',
+  ];
+}
+
 /** Everything the dashboard renders, from the snapshot. */
-export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData; fit: RidgeFit } {
+export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData; fit: RidgeFit; validation: ModelValidation } {
   const fit = fitRidge(snapshot);
+  const validation = validateModel(fit);
   const { board, selection } = buildBoard(snapshot, fit);
   const live = liveRows(snapshot);
   const confidenceCounts = { A: 0, B: 0, C: 0, D: 0 };
   for (const row of board) confidenceCounts[row.confidence]++;
+  const verdictCounts = { FARM: 0, MARGINAL: 0, SKIP: 0 };
+  const verdictTop10 = { FARM: 0, MARGINAL: 0, SKIP: 0 };
+  for (const row of board) {
+    verdictCounts[row.verdict]++;
+    if (row.rank <= 10) verdictTop10[row.verdict]++;
+  }
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -676,7 +923,22 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       peer_count: fit.peerCount,
       features: ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'],
     },
-    assumptions: ASSUMPTIONS,
+    validation,
+    economics: {
+      formula: 'expected_allocation = drop_share x implied_value x deposit / TVL; net = expected_allocation - gas_cost; net_per_hour = net / hours_total',
+      drop_share: ECONOMICS.drop_share,
+      horizon_weeks: ECONOMICS.horizon_weeks,
+      hurdle_wage_usd_per_hour: ECONOMICS.hurdle_wage_usd_per_hour,
+      tx_count: ECONOMICS.tx_count,
+      hours_by_effort: { ...ECONOMICS.hours_by_effort },
+      standard_deposit_by_tier: { ...ECONOMICS.standard_deposit_by_tier },
+      sensitivity_deposits: [...ECONOMICS.sensitivity_deposits],
+      sensitivity_drop_shares: [...ECONOMICS.sensitivity_drop_shares],
+      gas_usd_per_tx: { ...ECONOMICS.gas_usd_per_tx },
+      verdict_counts: verdictCounts,
+      verdict_top10: verdictTop10,
+    },
+    assumptions: [...ASSUMPTIONS, ...validationAssumptions(validation), ...economicsAssumptions()],
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: selection.early_total,
@@ -686,7 +948,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     rows: board,
     live,
   };
-  return { board, radar, fit };
+  return { board, radar, fit, validation };
 }
 
 /**
@@ -786,6 +1048,16 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) return `${r.slug} has ${r.farm_steps.length} farm steps`;
     for (const s of r.farm_steps) {
       if (s.trim().length < 20 || s.trim().length > 600) return `${r.slug} has a farm step of ${s.trim().length} characters`;
+    }
+    if (r.verdict !== 'FARM' && r.verdict !== 'MARGINAL' && r.verdict !== 'SKIP') return `${r.slug} has verdict ${String(r.verdict)}`;
+    for (const n of [r.net_usd, r.net_per_hour_usd, r.deposit_usd, r.hours_total, r.cost_usd, r.expected_allocation_usd]) {
+      if (typeof n !== 'number' || !Number.isFinite(n)) return `${r.slug} has a non-finite economics number`;
+    }
+    if (r.deposit_usd <= 0 || r.hours_total <= 0 || r.cost_usd < 0) return `${r.slug} has an impossible economics figure`;
+    if (!Array.isArray(r.sensitivity_net_usd) || r.sensitivity_net_usd.length !== 3
+      || r.sensitivity_net_usd.some((row) => !Array.isArray(row) || row.length !== 3
+        || row.some((v) => typeof v !== 'number' || !Number.isFinite(v)))) {
+      return `${r.slug} has a malformed sensitivity grid`;
     }
   }
   return null;

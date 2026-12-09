@@ -327,3 +327,141 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
     dont_do: playbook.dont_do,
   };
 }
+
+// ---------------------------------------------------------------- economics
+//
+// Farm verdicts, v1.2. The farm plan's $50 / $100 / $150 is the MINIMUM test
+// position that establishes activity. The verdict is judged on a disclosed
+// STANDARD position at the same 3:2:1 TVL tiers, 100x the minimum — because at
+// the minimum position the deposit-scaled allocation below is smaller than gas
+// on every row, so a verdict column judged on it would read SKIP 200 times and
+// say nothing. The sensitivity grid carries the small-deposit outcome too, so
+// the reader can see exactly where the verdict flips.
+//
+// Formula (all parameters disclosed, none fitted):
+//   expected_allocation_usd = DROP_SHARE x implied_value_usd x deposit_usd / tvl_usd
+// The snapshot has no farmer count and no distribution rule, so the farmer's
+// share of the early-user pool is modelled as their deposit share of TVL — an
+// ASSUMPTION, stated as one wherever the number appears. If a launch rewards
+// wallets flat, or by activity rather than deposit share, the allocation is
+// wrong in either direction; the grid shows how far the answer moves.
+//   cost_usd  = TX_COUNT x gas per transaction on the protocol's cheapest chain
+//   net_usd   = expected_allocation_usd - cost_usd
+//   net_per_hour_usd = net_usd / hours_total
+// The deposit itself is capital, not a cost: it is assumed returned in full.
+// Impermanent loss, slippage, price moves and any opportunity cost of the
+// deposit are EXCLUDED and stated as excluded. Verdict: FARM when net per hour
+// is at least the hurdle wage, MARGINAL when at least $0, SKIP below $0.
+
+/** Every economic parameter the verdict uses, in one place. */
+export const ECONOMICS = {
+  /** Assumed share of the implied value that goes to early users. */
+  drop_share: 0.075,
+  /** Verdict horizon: the allocation is expected within this many weeks. */
+  horizon_weeks: 12,
+  /** Hurdle wage: net per hour at or above this is worth farming. */
+  hurdle_wage_usd_per_hour: 25,
+  /** Transactions counted over the horizon: 6 plan steps + 1 weekly action. */
+  tx_count: 18,
+  /** Hands-on hours over the horizon, by plan effort (setup + weekly actions + exit). */
+  hours_by_effort: { Low: 2.5, Medium: 3.5, High: 5.0 } as Record<string, number>,
+  /** Standard position by TVL tier: >=$1B / >=$100M / below (100x the plan minimum). */
+  standard_deposit_by_tier: { high: 15_000, mid: 10_000, low: 5_000 },
+  /** Sensitivity grid axes: deposits (USD) x drop shares. */
+  sensitivity_deposits: [5_000, 10_000, 15_000],
+  sensitivity_drop_shares: [0.025, 0.075, 0.15],
+  /** Disclosed gas estimate per transaction, by chain (USD). */
+  gas_usd_per_tx: {
+    arbitrum: 0.25,
+    optimism: 0.25,
+    base: 0.15,
+    blast: 0.2,
+    bsc: 0.1,
+    polygon: 0.05,
+    avalanche: 0.3,
+    solana: 0.05,
+    ethereum: 3.0,
+    other: 1.0,
+  } as Record<string, number>,
+} as const;
+
+/** The standard position for a protocol, by its TVL tier. */
+export function standardDepositFor(tvlUsd: number): number {
+  if (tvlUsd >= 1_000_000_000) return ECONOMICS.standard_deposit_by_tier.high;
+  if (tvlUsd >= 100_000_000) return ECONOMICS.standard_deposit_by_tier.mid;
+  return ECONOMICS.standard_deposit_by_tier.low;
+}
+
+/** Disclosed gas estimate per transaction on a chain (USD). */
+export function gasUsdPerTx(chain: string): number {
+  const key = chain.trim().toLowerCase();
+  const alias: Record<string, string> = {
+    'binance smart chain': 'bsc',
+    'bnb chain': 'bsc',
+    'bnb smart chain': 'bsc',
+    matic: 'polygon',
+  };
+  const table = ECONOMICS.gas_usd_per_tx;
+  return table[alias[key] ?? key] ?? table.other!;
+}
+
+/** Hands-on hours over the verdict horizon, by plan effort. */
+export function hoursForEffort(effort: 'Low' | 'Medium' | 'High'): number {
+  return ECONOMICS.hours_by_effort[effort] ?? 3.5;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/** The farm economics of one board row. */
+export interface FarmEconomics {
+  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
+  net_usd: number;
+  net_per_hour_usd: number;
+  deposit_usd: number;
+  hours_total: number;
+  cost_usd: number;
+  expected_allocation_usd: number;
+  /** Net USD at [deposit rows] x [drop-share columns]; axes in ECONOMICS. */
+  sensitivity_net_usd: number[][];
+}
+
+/**
+ * Score one row's farm economics. `impliedValueUsd` is the row's model-implied
+ * value, `chain` its cheapest chain, `effort` its plan effort, `tvlUsd` its TVL.
+ * Pure and deterministic: the same inputs always give the same verdict.
+ */
+export function farmEconomics(
+  impliedValueUsd: number,
+  tvlUsd: number,
+  chain: string,
+  effort: 'Low' | 'Medium' | 'High',
+): FarmEconomics {
+  const deposit = standardDepositFor(tvlUsd);
+  const cost = round2(ECONOMICS.tx_count * gasUsdPerTx(chain));
+  const hours = hoursForEffort(effort);
+  const allocation = (ECONOMICS.drop_share * impliedValueUsd * deposit) / Math.max(1, tvlUsd);
+  const net = round2(allocation - cost);
+  const netPerHour = round2(net / hours);
+  const verdict: FarmEconomics['verdict'] = netPerHour >= ECONOMICS.hurdle_wage_usd_per_hour
+    ? 'FARM'
+    : netPerHour >= 0
+      ? 'MARGINAL'
+      : 'SKIP';
+  const sensitivityNetUsd = ECONOMICS.sensitivity_deposits.map((d) =>
+    ECONOMICS.sensitivity_drop_shares.map((share) =>
+      round2((share * impliedValueUsd * d) / Math.max(1, tvlUsd) - cost),
+    ),
+  );
+  return {
+    verdict,
+    net_usd: net,
+    net_per_hour_usd: netPerHour,
+    deposit_usd: deposit,
+    hours_total: hours,
+    cost_usd: cost,
+    expected_allocation_usd: round2(allocation),
+    sensitivity_net_usd: sensitivityNetUsd,
+  };
+}

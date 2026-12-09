@@ -52,7 +52,7 @@ try {
   throw err;
 }
 
-const { board, radar } = buildRadar(snapshot);
+const { board, radar, validation } = buildRadar(snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -61,7 +61,7 @@ if (issue !== null) {
 
 mkdirSync(out, { recursive: true });
 chmodSync(out, 0o755);
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ridge })}\n`);
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ridge, validation, economics: radar.economics })}\n`);
 chmodSync(join(out, 'board.json'), 0o644);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
 chmodSync(join(out, 'data.js'), 0o644);
@@ -124,6 +124,12 @@ process.stdout.write(
     `${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored ` +
     `(${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: ridge R2 ${radar.ridge.r2} on ${radar.ridge.peer_count} peers, residual SD ${radar.ridge.resid_sd} log10\n` +
+    `token radar: LOO median miss x${validation.loo.median_miss_factor} (mean log error ${validation.loo.mean_abs_log10_error}), ` +
+    `walk-forward median miss x${validation.walk_forward.median_miss_factor ?? 'n/a'}, ` +
+    `range honesty ${validation.range_honesty.in_range}/${validation.range_honesty.n} (${validation.range_honesty.pct_in_range}%), ` +
+    `terms kept ${validation.terms.kept.length}/${validation.terms.total}\n` +
+    `token radar: verdicts FARM ${radar.economics.verdict_counts.FARM} / MARGINAL ${radar.economics.verdict_counts.MARGINAL} / SKIP ${radar.economics.verdict_counts.SKIP}` +
+    ` (top 10: FARM ${radar.economics.verdict_top10.FARM} / MARGINAL ${radar.economics.verdict_top10.MARGINAL} / SKIP ${radar.economics.verdict_top10.SKIP})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} ` +
     `(${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images)` +
     `${dashFiles.length > 0 && shots.length > 0 ? ` and ${join(out, 'dossier.json')}` : ''}\n`,
