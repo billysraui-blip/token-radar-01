@@ -348,10 +348,15 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
 //   cost_usd  = TX_COUNT x gas per transaction on the protocol's cheapest chain
 //   net_usd   = expected_allocation_usd - cost_usd
 //   net_per_hour_usd = net_usd / hours_total
+//   carry_usd = deposit_usd x 4% (T-bill) x 12/52 — the deposit's opportunity
+//   cost over the horizon, v1.3. net_after_carry_usd = net_usd - carry_usd.
 // The deposit itself is capital, not a cost: the principal is assumed returned.
 // Impermanent loss, slippage, price moves and any opportunity cost of the
-// deposit are EXCLUDED and stated as excluded. Verdict: FARM when net per hour
-// is at least the hurdle wage, MARGINAL when at least $0, SKIP below $0.
+// deposit beyond the carry above are EXCLUDED and stated as excluded.
+// Verdict: FARM when net per hour is at least the hurdle wage AND net clears
+// the carry, MARGINAL when net is positive, SKIP below $0. The implied value
+// fed in here is the EXPECTED value (value-if-launches x token odds), so the
+// allocation — and the verdict — already discount for the chance of no token.
 
 /** Every economic parameter the verdict uses, in one place. */
 export const ECONOMICS = {
@@ -361,6 +366,8 @@ export const ECONOMICS = {
   horizon_weeks: 12,
   /** Hurdle wage: net per hour at or above this is worth farming. */
   hurdle_wage_usd_per_hour: 25,
+  /** Annual opportunity cost of the deposit (T-bill rate), charged over the horizon. */
+  carry_annual_rate: 0.04,
   /** Transactions counted over the horizon: 6 plan steps + 1 weekly action. */
   tx_count: 18,
   /** Hands-on hours over the horizon, by plan effort (setup + weekly actions + exit). */
@@ -423,32 +430,44 @@ export interface FarmEconomics {
   hours_total: number;
   cost_usd: number;
   expected_allocation_usd: number;
+  /** Opportunity cost of the deposit over the horizon: deposit x 4% x 12/52. */
+  carry_usd: number;
+  /** Net after that opportunity cost: net_usd - carry_usd. */
+  net_after_carry_usd: number;
   /** Net USD at [deposit rows] x [drop-share columns]; axes in ECONOMICS. */
   sensitivity_net_usd: number[][];
 }
 
 /**
- * Score one row's farm economics. `impliedValueUsd` is the row's model-implied
- * value, `chain` its cheapest chain, `effort` its plan effort, `tvlUsd` its TVL.
+ * Score one row's farm economics at a given deposit. `impliedValueUsd` is the
+ * row's model-implied value (expected value: value-if-launches x token odds),
+ * `chain` its cheapest chain, `effort` its plan effort, `tvlUsd` its TVL.
  * Pure and deterministic: the same inputs always give the same verdict.
+ * Verdict: FARM only when net per hour clears the hurdle wage AND net clears
+ * the carry (the deposit could have earned the T-bill rate instead);
+ * MARGINAL when net is positive but either test fails; SKIP when net is not
+ * positive. The carry test is what makes FARM selective: at the $15,000 tier
+ * the carry alone is $138.46, so a row must clear that as well as $25/hour.
  */
-export function farmEconomics(
+export function farmEconomicsAtDeposit(
   impliedValueUsd: number,
   tvlUsd: number,
   chain: string,
   effort: 'Low' | 'Medium' | 'High',
+  deposit: number,
 ): FarmEconomics {
-  const deposit = standardDepositFor(tvlUsd);
   const cost = round2(ECONOMICS.tx_count * gasUsdPerTx(chain));
   const hours = hoursForEffort(effort);
   const allocation = (ECONOMICS.drop_share * impliedValueUsd * deposit) / Math.max(1, tvlUsd);
   const net = round2(allocation - cost);
   const netPerHour = round2(net / hours);
-  const verdict: FarmEconomics['verdict'] = netPerHour >= ECONOMICS.hurdle_wage_usd_per_hour
-    ? 'FARM'
-    : netPerHour >= 0
-      ? 'MARGINAL'
-      : 'SKIP';
+  const carry = round2((deposit * ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52);
+  const verdict: FarmEconomics['verdict'] =
+    netPerHour >= ECONOMICS.hurdle_wage_usd_per_hour && net > carry
+      ? 'FARM'
+      : net > 0
+        ? 'MARGINAL'
+        : 'SKIP';
   const sensitivityNetUsd = ECONOMICS.sensitivity_deposits.map((d) =>
     ECONOMICS.sensitivity_drop_shares.map((share) =>
       round2((share * impliedValueUsd * d) / Math.max(1, tvlUsd) - cost),
@@ -462,6 +481,20 @@ export function farmEconomics(
     hours_total: hours,
     cost_usd: cost,
     expected_allocation_usd: round2(allocation),
+    carry_usd: carry,
+    net_after_carry_usd: round2(net - carry),
     sensitivity_net_usd: sensitivityNetUsd,
   };
+}
+
+/**
+ * Score one row's farm economics at the standard position for its TVL tier.
+ */
+export function farmEconomics(
+  impliedValueUsd: number,
+  tvlUsd: number,
+  chain: string,
+  effort: 'Low' | 'Medium' | 'High',
+): FarmEconomics {
+  return farmEconomicsAtDeposit(impliedValueUsd, tvlUsd, chain, effort, standardDepositFor(tvlUsd));
 }
