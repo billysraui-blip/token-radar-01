@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Token Radar: pre-token protocols ranked by model-implied launch value, with farm plans. Estimates, not financial advice.">
+<meta name="description" content="Token Radar: pre-token protocols ranked by model-implied launch value.">
 <title>Token Radar — pre-token protocols by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -28,23 +28,32 @@
       <p class="disclaimer">Estimates only. Not financial advice. No token launch is confirmed.</p>
     </div>
     <dl class="cards" id="cards"></dl>
+    <p class="valid-strip" id="valid-strip"></p>
+    <p class="check-strip" id="check-strip"></p>
   </section>
   <section class="panel filters" aria-label="Filters" id="filters">
     <div class="filter-grid">
-      <div class="field"><label for="f-q">Search</label><input type="search" id="f-q" placeholder="Name, slug, category or chain" autocomplete="off"></div>
+      <div class="field grow2"><label for="f-q">Search</label><input type="search" id="f-q" placeholder="Name, slug, category or chain" autocomplete="off"></div>
       <div class="field"><label for="f-cat">Category</label><select id="f-cat"></select></div>
       <div class="field"><label for="f-chain">Chain</label><select id="f-chain"></select></div>
-      <div class="field"><label for="f-tvl-min">TVL min (USD)</label><input type="number" id="f-tvl-min" min="0" step="1000000" placeholder="0"></div>
-      <div class="field"><label for="f-tvl-max">TVL max (USD)</label><input type="number" id="f-tvl-max" min="0" step="1000000" placeholder="No max"></div>
-      <div class="field"><label for="f-val-min">Implied min (USD)</label><input type="number" id="f-val-min" min="0" step="1000000" placeholder="0"></div>
-      <div class="field"><label for="f-val-max">Implied max (USD)</label><input type="number" id="f-val-max" min="0" step="1000000" placeholder="No max"></div>
-      <fieldset class="field checks"><legend>Data coverage</legend><span id="f-conf"></span></fieldset>
-      <div class="field"><label for="f-effort">Effort</label><select id="f-effort"><option value="all">Any effort</option><option>Low</option><option>Med</option><option>High</option></select></div>
+      <div class="field wide"><label>TVL (USD)</label><span class="pair"><input type="number" id="f-tvl-min" min="0" step="1000000" placeholder="Min" aria-label="TVL min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-tvl-max" min="0" step="1000000" placeholder="Max" aria-label="TVL max (USD)"></span></div>
+      <div class="field wide"><label>Implied (USD)</label><span class="pair"><input type="number" id="f-val-min" min="0" step="1000000" placeholder="Min" aria-label="Implied min (USD)"><i aria-hidden="true">&ndash;</i><input type="number" id="f-val-max" min="0" step="1000000" placeholder="Max" aria-label="Implied max (USD)"></span></div>
+      <fieldset class="field checks"><legend>Coverage</legend><span id="f-conf"></span></fieldset>
+      <div class="field"><label for="f-effort">Effort</label><select id="f-effort"><option value="all">Any effort</option><option>Low</option><option>Medium</option><option>High</option></select></div>
       <div class="field"><label for="f-risk">Risk flag</label><select id="f-risk"><option value="all">Any risk</option></select></div>
     </div>
     <div class="filter-foot">
       <div class="chips" id="chips" aria-label="Active filters"></div>
+      <p class="agg" id="agg" aria-live="polite"></p>
       <p class="count" id="count" aria-live="polite"></p>
+      <label class="sortlab" for="f-sort">Sort</label>
+      <select id="f-sort" class="sortsel">
+        <option value="implied">Implied value (default)</option>
+        <option value="nethour">Farm now — sorted by net/hour</option>
+        <option value="tvl">TVL</option>
+        <option value="rank">Rank</option>
+        <option value="other">Column sort</option>
+      </select>
       <button type="button" class="btn" id="btn-reset">Reset filters</button>
       <button type="button" class="btn primary" id="btn-csv">Export filtered CSV</button>
     </div>
@@ -52,7 +61,7 @@
   <section class="panel" id="board-panel">
     <div class="table-wrap">
       <table id="board-table">
-        <caption>Pre-token board, strongest implied value first. Select a row for detail.</caption>
+        <caption>Pre-token board, strongest implied value first.</caption>
         <thead><tr id="board-head"></tr></thead>
         <tbody id="board-body"></tbody>
       </table>
@@ -85,8 +94,7 @@
     <div id="detail-body"></div>
   </section>
 </main>
-<footer class="foot"><p>Token Radar &mdash; model estimates from a sealed DefiLlama snapshot. No token launch is
-confirmed for any protocol shown. Estimates are not financial advice.</p></footer>
+<footer class="foot"><p>Token Radar &mdash; model estimates from a sealed DefiLlama snapshot. No token launch is confirmed. Not financial advice.</p></footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
