@@ -22,7 +22,17 @@
 //   cat    = 2 * (shrunk category token rate - base rate), shrink 10 toward
 //            the base rate, computed on the training rows only
 //   family = 1 when another tokenised protocol shares the slug stem (the part
-//            before the first '-') or shares a '-' boundary prefix, else 0
+//            before the first '-') or shares a '-' boundary prefix, else 0.
+//            SCORING uses the full current token ledger (the flag on the
+//            peer and on board rows). VALIDATION recomputes it honestly
+//            inside validateOddsStages: fold-local for out-of-fold (per
+//            split, only tokenised protocols outside the HELD-OUT fold —
+//            a training peer may match inside its own training fold, a
+//            test peer never sees its own fold's token status) and
+//            time-local for walk-forward (only tokenised protocols listed
+//            no later than the peer itself), for training and test peers
+//            alike — so a held-out or future token status can never leak
+//            into a validation score.
 //   chains = log10(chain count)
 //   slug   = slug length / 20 (placebo: a name-length feature must not predict
 //            token launches, and it is kept in the table to prove it)
@@ -288,6 +298,29 @@ export interface OddsValidation {
   calibration_bins: { pred: number; actual: number; n: number }[];
 }
 
+/** One token-recording protocol: the pool the honest family flag is recomputed from. */
+export interface TokenizedRef {
+  slug: string;
+  listed_at: string | null;
+}
+
+/**
+ * The family flag of one slug against a tokenised pool: 1 when another
+ * tokenised protocol shares the slug stem (the part before the first '-')
+ * or shares a '-' boundary prefix with it, else 0. Same matching rule as
+ * familyFlag in lib/model.ts; the pool is what makes a recomputation
+ * honest or leaky, so callers pass the pool they mean.
+ */
+export function familyFlagOfSlug(slug: string, pool: TokenizedRef[]): number {
+  const stem = slug.split('-')[0]!;
+  for (const q of pool) {
+    if (q.slug === slug) continue;
+    if (q.slug.split('-')[0] === stem) return 1;
+    if (slug.startsWith(`${q.slug}-`) || q.slug.startsWith(`${slug}-`)) return 1;
+  }
+  return 0;
+}
+
 /**
  * The ordered stage validation. For every stage: 5-fold out-of-fold by hash of
  * the slug, and walk-forward over five chronological quintiles (expanding
@@ -295,8 +328,48 @@ export interface OddsValidation {
  * falls AND its OOF AUC rises against the last kept stage — the placebo and
  * the TEST stages are judged by exactly the same rule, so a pass would have
  * shipped them and a fail is evidence, not a foregone conclusion.
+ *
+ * Honest family flag (the peer's stored `family` is the full-ledger scoring
+ * flag and is NEVER used here): before the stage loop, the walk-forward flag
+ * is recomputed per peer from `tokenized` (all token-recording protocols,
+ * not just the training peers — a family match need not be a peer), using
+ * only tokenised protocols listed no later than the peer itself (listed_at
+ * null cannot be shown to precede the peer, so it never counts). The
+ * out-of-fold flag is recomputed PER SPLIT inside the stage loop: for a
+ * held-out fold f, the pool is tokenised protocols outside fold f only, and
+ * both the training peers (whose own fold is a training fold) and the test
+ * peers of that split are flagged against that same pool — a training peer
+ * may match inside its own training fold, because that fold's labels are
+ * in the training set; only the held-out fold's token status is excluded.
+ * No fit and no prediction ever sees a held-out or future token status.
+ * When `tokenized` is omitted, the training peers with y=1 stand in as
+ * the pool (a strict subset of the full ledger).
  */
-export function validateOddsStages(peers: OddsPeer[]): OddsValidation {
+export function validateOddsStages(peers: OddsPeer[], tokenized?: TokenizedRef[]): OddsValidation {
+  const pool: TokenizedRef[] =
+    tokenized ?? peers.filter((p) => p.y === 1).map((p) => ({ slug: p.slug, listed_at: p.listed_at }));
+  // Variant B (per-split OOF): for held-out fold f, the pool is tokenised
+  // protocols outside fold f only. Computed lazily per fold below, so a
+  // training peer keeps a match inside its own training fold.
+  const famOofForFold = (heldOutFold: number): Map<string, number> => {
+    const poolFold = pool.filter((q) => fnv1a(q.slug) % 5 !== heldOutFold);
+    const m = new Map<string, number>();
+    for (const peer of peers) m.set(peer.slug, familyFlagOfSlug(peer.slug, poolFold));
+    return m;
+  };
+  const famWf = new Map<string, number>();
+  for (const peer of peers) {
+    famWf.set(
+      peer.slug,
+      familyFlagOfSlug(
+        peer.slug,
+        pool.filter((q) => q.listed_at !== null && q.listed_at <= peer.listed_at),
+      ),
+    );
+  }
+  // Same peers with the honest flag for the scheme being scored.
+  const withFamily = (rows: OddsPeer[], fam: Map<string, number>): OddsPeer[] =>
+    rows.map((r) => ({ ...r, family: fam.get(r.slug) ?? 0 }));
   const yAll = peers.map((p) => p.y);
   const terms: OddsTermRow[] = [];
   let lastKept: { brier: number; auc: number } | null = null;
@@ -305,7 +378,8 @@ export function validateOddsStages(peers: OddsPeer[]): OddsValidation {
   let shippedWfBrier = 0;
 
   for (let stage = 0; stage < ODDS_STAGES.length; stage++) {
-    // 5-fold out-of-fold by FNV-1a hash of the slug.
+    // 5-fold out-of-fold by FNV-1a hash of the slug, family fold-local
+    // per split (variant B): pool = tokenised outside the held-out fold.
     const oof = new Array<number>(peers.length).fill(0);
     for (let fold = 0; fold < 5; fold++) {
       const trainIdx: number[] = [];
@@ -315,12 +389,13 @@ export function validateOddsStages(peers: OddsPeer[]): OddsValidation {
         else testIdx.push(i);
       }
       if (trainIdx.length === 0 || testIdx.length === 0) continue;
-      const fit = fitLogistic(trainIdx.map((i) => peers[i]!), stage);
-      for (const i of testIdx) oof[i] = predictOdds(fit, peers[i]!);
+      const famOof = famOofForFold(fold);
+      const fit = fitLogistic(withFamily(trainIdx.map((i) => peers[i]!), famOof), stage);
+      for (const i of testIdx) oof[i] = predictOdds(fit, { ...peers[i]!, family: famOof.get(peers[i]!.slug) ?? 0 });
     }
     const brier = brierScore(yAll, oof);
     const auc = aucScore(yAll, oof);
-    // Walk-forward: five chronological quintiles by listed_at, expanding window.
+    // Walk-forward: five chronological quintiles by listed_at, expanding window, family time-local.
     const sorted = [...peers].sort((a, b) => (a.listed_at < b.listed_at ? -1 : a.listed_at > b.listed_at ? 1 : 0));
     const n = sorted.length;
     const quintiles: OddsPeer[][] = [];
@@ -331,10 +406,10 @@ export function validateOddsStages(peers: OddsPeer[]): OddsValidation {
       const train = quintiles.slice(0, k).flat();
       const test = quintiles[k]!;
       if (train.length < 10 || test.length === 0) continue;
-      const fit = fitLogistic(train, stage);
+      const fit = fitLogistic(withFamily(train, famWf), stage);
       for (const p of test) {
         wfY.push(p.y);
-        wfP.push(predictOdds(fit, p));
+        wfP.push(predictOdds(fit, { ...p, family: famWf.get(p.slug) ?? 0 }));
       }
     }
     const wfBrier = brierScore(wfY, wfP);

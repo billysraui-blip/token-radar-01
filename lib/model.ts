@@ -807,7 +807,11 @@ export function isBoardCandidate(p: SnapshotProtocol, snapshot: Snapshot): boole
  * symbol is recorded) shares this protocol's slug stem (the part before the
  * first '-') or shares a '-' boundary prefix with it, else 0. The flag is
  * computed from the full token-recording set excluding the protocol itself,
- * as a static feature — the same feature the odds model is validated on.
+ * as a static SCORING feature — the same feature the shipped model scores
+ * board rows with. Validation does NOT use this flag: validateOddsStages
+ * recomputes it fold-locally (out-of-fold) and time-locally (walk-forward)
+ * from the token ledger, so a validation score can never see a held-out or
+ * future token status (see lib/odds.ts).
  */
 export function familyFlag(p: SnapshotProtocol, tokenized: SnapshotProtocol[]): number {
   const stem = p.slug.split('-')[0]!;
@@ -1455,7 +1459,12 @@ export function buildRadar(snapshot: Snapshot): {
   const fit = valueResult.fit;
   const validation = valueResult.validation;
   const oddsPeers = oddsPeersFromSnapshot(snapshot);
-  const oddsValidation = validateOddsStages(oddsPeers);
+  // Honest validation: the family flag is recomputed fold-locally and
+  // time-locally from the full token ledger inside validateOddsStages.
+  const oddsValidation = validateOddsStages(
+    oddsPeers,
+    snapshot.protocols.filter((p) => !isPreToken(p)).map((p) => ({ slug: p.slug, listed_at: p.listed_at })),
+  );
   const oddsFit = fitLogistic(oddsPeers, oddsValidation.shipped_stage);
   const { board, selection } = buildBoard(snapshot, fit, oddsFit, oddsPeers, valueResult.quantiles, valueResult.fitFn);
   const live = liveRows(snapshot);
