@@ -26,8 +26,8 @@
 
 import { ECONOMICS, capitalFor, cheapestChain, farmEconomics, farmEconomicsAtDeposit, farmPlan } from './farm.ts';
 import type { FarmEconomics, FarmOutcome } from './farm.ts';
-import { fnv1aHex, median, mulberry32, quantileSorted, round2, round4, solveLinear } from './numeric.ts';
-import { fitLogistic, ODDS_STAGES, predictOdds, validateOddsStages } from './odds.ts';
+import { fnv1aHex, inverseDiagonal, median, mulberry32, quantileSorted, round2, round4, solveLinear } from './numeric.ts';
+import { fitLogistic, logisticSes, ODDS_STAGES, predictOdds, validateOddsStages } from './odds.ts';
 import type { OddsFit, OddsPeer, OddsValidation } from './odds.ts';
 
 /** One protocol entry of the sealed snapshot. */
@@ -264,6 +264,34 @@ function ridgeBeta(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4]): number[] {
  */
 export function fitRidgeFromPeers(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4]): RidgeFit {
   return finishFit(peers, ridgeBeta(peers, cols));
+}
+
+/**
+ * Standard errors of the ridge coefficients, OLS approximation: the square
+ * root of the diagonal of (X'X)^-1 times sigma^2, sigma^2 = RSS / (n - 5)
+ * from the ridge residuals BEFORE the category effect (the beta certified
+ * here is the plain ridge beta, so its residuals are the matching ones).
+ * Ridge has no exact standard error; this is the textbook approximation and
+ * is labelled as such wherever it is shown. Null when too few peers remain
+ * for the five-parameter fit.
+ */
+export function ridgeSes(peers: Peer[], beta: number[]): number[] | null {
+  const n = peers.length;
+  const p = 5;
+  if (n <= p || beta.length !== p) return null;
+  const xtx: number[][] = Array.from({ length: p }, () => new Array<number>(p).fill(0));
+  let rss = 0;
+  for (const peer of peers) {
+    let pred = 0;
+    for (let i = 0; i < p; i++) pred += beta[i]! * peer.x[i]!;
+    const resid = peer.y - pred;
+    rss += resid * resid;
+    for (let a = 0; a < p; a++) {
+      for (let b = 0; b < p; b++) xtx[a]![b]! += peer.x[a]! * peer.x[b]!;
+    }
+  }
+  const sigma2 = rss / (n - p);
+  return inverseDiagonal(xtx).map((d) => Math.sqrt(Math.max(0, d) * sigma2));
 }
 
 /**
@@ -1060,6 +1088,15 @@ export interface RadarData {
     peer_count: number;
     terms: { name: string; brier: number; auc: number; wf_brier: number; tag: string }[];
   };
+  /** Fitted coefficients with standard errors (v1.6): the derivation printed
+   * on the board. A new top-level key on purpose: board.json lists its own
+   * fields, so this never changes the board. Ridge SEs are the OLS
+   * approximation ((X'X)^-1 sigma^2, sigma^2 from ridge residuals); odds SEs
+   * are the inverse penalised Hessian at the fitted beta. */
+  coefficients: {
+    value: { beta: number[]; se: number[]; features: string[]; method: string; df: number };
+    odds: { beta: number[]; se: number[]; features: string[]; method: string; stage: number };
+  };
   /** Odds calibration (v1.3): ten decile bins of the shipped stage's OOF predictions. */
   calibration: { bins: { pred: number; actual: number; n: number }[] };
   /** All 758 protocols (v1.3). */
@@ -1466,6 +1503,10 @@ export function buildRadar(snapshot: Snapshot): {
     snapshot.protocols.filter((p) => !isPreToken(p)).map((p) => ({ slug: p.slug, listed_at: p.listed_at })),
   );
   const oddsFit = fitLogistic(oddsPeers, oddsValidation.shipped_stage);
+  // Coefficient standard errors for the board (v1.6): computed from the same
+  // peer sets the fits were built on, so the numbers on screen are the fits'.
+  const ridgeSe = ridgeSes(valuePeers, fit.beta);
+  const oddsSe = logisticSes(oddsPeers, oddsValidation.shipped_stage, oddsFit.beta);
   const { board, selection } = buildBoard(snapshot, fit, oddsFit, oddsPeers, valueResult.quantiles, valueResult.fitFn);
   const live = liveRows(snapshot);
   const confidenceCounts = { A: 0, B: 0, C: 0, D: 0 };
@@ -1525,6 +1566,22 @@ export function buildRadar(snapshot: Snapshot): {
       terms: oddsValidation.terms,
     },
     calibration: { bins: oddsValidation.calibration_bins },
+    coefficients: {
+      value: {
+        beta: fit.beta.map(round4),
+        se: (ridgeSe ?? []).map(round4),
+        features: ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'],
+        method: 'OLS approximation: SE = sqrt(diag((X\'X)^-1) * sigma^2), sigma^2 from ridge residuals',
+        df: valuePeers.length - 5,
+      },
+      odds: {
+        beta: oddsFit.beta.map(round4),
+        se: (oddsSe ?? []).map(round4),
+        features: [...ODDS_STAGES[oddsValidation.shipped_stage]!.features],
+        method: 'SE = sqrt(diag(inv(X\'WX + lambda I))) at the fitted beta (penalised Hessian)',
+        stage: oddsValidation.shipped_stage,
+      },
+    },
     ledger,
     train,
     integrity: {

@@ -36,7 +36,7 @@ function bandOf(r) {
  var l = lowOf(r), h = highOf(r);
  return l !== null && h !== null ? [l, h] : null;
 }
-/* Farm economics: row fields when present, else the same formula. */
+/* Farm economics. */
 var ECON = { dropShare: 0.075, hurdle: 25, carryRate: 0.04, weeks: 12 };
 var GAS = { arbitrum: 0.25, optimism: 0.25, base: 0.15, blast: 0.2, bsc: 0.1, polygon: 0.05, avalanche: 0.3, solana: 0.05, ethereum: 3, other: 1 };
 var CHEAP = ['arbitrum', 'optimism', 'base', 'blast', 'bsc', 'polygon', 'avalanche', 'solana', 'ethereum'];
@@ -69,8 +69,7 @@ function compsOf(r) {
   return { name: c.name || c.slug || 'peer', slug: c.slug || '', tvl: typeof c.tvl_usd === 'number' ? c.tvl_usd : null, mcap: typeof c.mcap_usd === 'number' ? c.mcap_usd : null };
  });
 }
-/* Browser refit: ridge + logistic Newton on DATA.train; family flags from the
-ledger's token slugs (the same token set the server scores with). */
+/* Browser refit: ridge + logistic Newton on DATA.train; family flags from the ledger token slugs. */
 function solve(aIn, bIn) {
  var n = bIn.length, a = aIn.map(function (r) { return r.slice(); }), b = bIn.slice(), c, r, k, p, f, t, u, s;
  for (c = 0; c < n; c++) {
@@ -285,19 +284,26 @@ function renderEvidence() {
  var vt = (DATA.value && Array.isArray(DATA.value.terms)) ? DATA.value.terms : [];
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : [];
  var cov = (DATA.value && DATA.value.coverage) || {}, rh = (DATA.validation && DATA.validation.range_honesty) || null;
- var vRows = vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join('');
- var oRows = ot.filter(function (t) { return t.tag !== 'base'; }).map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof t.brier === 'number' ? t.brier.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.auc === 'number' ? t.auc.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join('');
+ var cv2 = (DATA.coefficients && DATA.coefficients.value) || null, co = (DATA.coefficients && DATA.coefficients.odds) || null;
+ var VSHORT = {'log10(chain count)': 'log10(chains)', 'log10(age_days + 1)': 'log10(age+1)', 'clamped change_7d / 100': 'Δ7d'};
+ function bse(c, ix) { if (!c || !Array.isArray(c.beta) || !Array.isArray(c.se) || ix < 0 || ix >= c.beta.length) return '—'; return c.beta[ix].toFixed(2) + ' ± ' + c.se[ix].toFixed(2); }
+ function vix(name) { return (cv2 && Array.isArray(cv2.features)) ? cv2.features.indexOf(name) : -1; }
+ var vRows = vt.map(function (t) { return '<tr><td>' + esc(VSHORT[t.name] || t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join('');
+ var oRows = ot.map(function (t, ix) { if (t.tag === 'base') return ''; return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof t.brier === 'number' ? t.brier.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.auc === 'number' ? t.auc.toFixed(3) : '—') + '</td><td class="num">' + bse(co, ix) + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join('');
  var rRows = '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
   + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
   + '<tr><td>In own 80% interval (LOO)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>';
- el.innerHTML = '<div><h3>Value terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">LOO miss</th><th scope="col" class="num">RMSE</th><th scope="col">Tag</th></tr></thead><tbody>' + vRows + '</tbody></table></div><p>Leave-one-term-out on median miss (×): kept only if removing it worsens the miss. Model unchanged.</p></div>'
-  + '<div><h3>Token odds terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">Brier</th><th scope="col" class="num">AUC</th><th scope="col">Tag</th></tr></thead><tbody>' + oRows + '</tbody></table></div><p>Out-of-fold, 5-fold by slug hash; walk-forward Brier ' + (DATA.odds && typeof DATA.odds.brier_wf === 'number' ? DATA.odds.brier_wf.toFixed(3) : '—') + '. Kept if Brier falls and AUC rises vs the previous stage.</p></div>'
-  + '<div><h3>Range honesty</h3><div class="table-wrap"><table><thead><tr><th scope="col">Band</th><th scope="col" class="num">Stated</th><th scope="col" class="num">Measured</th></tr></thead><tbody>' + rRows + '</tbody></table></div><p>Bands are the ridge&rsquo;s own leave-one-out residuals. &ldquo;Measured&rdquo; is the empirical share of peers inside each band.</p></div>';
+ el.innerHTML = '<div><h3>Value terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">LOO miss</th><th scope="col" class="num">RMSE</th><th scope="col" class="num">β ± SE</th><th scope="col">Tag</th></tr></thead><tbody>' + vRows + '</tbody></table></div><p>Leave-one-term-out on median miss (×): kept only if removing it worsens the miss. Model unchanged. β ± SE is the OLS approximation (σ² from ridge residuals, df 123).</p></div>'
+  + '<div><h3>Token odds terms</h3><div class="table-wrap"><table><thead><tr><th scope="col">Term</th><th scope="col" class="num">Brier</th><th scope="col" class="num">AUC</th><th scope="col" class="num">β ± SE</th><th scope="col">Tag</th></tr></thead><tbody>' + oRows + '</tbody></table></div><p>Out-of-fold, 5-fold by slug hash; walk-forward Brier ' + (DATA.odds && typeof DATA.odds.brier_wf === 'number' ? DATA.odds.brier_wf.toFixed(3) : '—') + '. Kept if Brier falls and AUC rises vs the previous stage. β ± SE from the inverse penalised Hessian at the shipped fit; rejected stages show —.</p></div>'
+  + '<div><h3>Range honesty</h3><div class="table-wrap"><table><thead><tr><th scope="col">Band</th><th scope="col" class="num">Stated</th><th scope="col" class="num">Measured</th></tr></thead><tbody>' + rRows + '</tbody></table></div><p>Bands are the ridge&rsquo;s own LOO residuals. &ldquo;Measured&rdquo; is the empirical share of peers inside each band.</p></div>';
 }
 function renderValidation() {
  var rg = DATA.ridge || {}, b = Array.isArray(rg.beta) ? rg.beta : [];
+ var cv = (DATA.coefficients && DATA.coefficients.value) || null;
+ var vse = (cv && Array.isArray(cv.se)) ? cv.se : null;
+ function bs(i) { var v = i === 0 ? b[i].toFixed(2) : Math.abs(b[i]).toFixed(2); return v + ((vse && typeof vse[i] === 'number') ? ' ± ' + vse[i].toFixed(2) : ''); }
  var f = 'Implied = if-launches × odds — ridge on 128 peers · logistic on 542 peers · TVL, 7-day growth, no-token age.';
- if (b.length === 5) f = 'log10(mcap) = ' + b[0].toFixed(2) + ' + ' + b[1].toFixed(2) + '·log10(TVL) ' + (b[2] < 0 ? '− ' : '+ ') + Math.abs(b[2]).toFixed(2) + '·log10(chains) ' + (b[3] < 0 ? '− ' : '+ ') + Math.abs(b[3]).toFixed(2) + '·log10(age+1) ' + (b[4] < 0 ? '− ' : '+ ') + Math.abs(b[4]).toFixed(2) + '·Δ7d · R² ' + (typeof rg.r2 === 'number' ? rg.r2.toFixed(4) : '—');
+ if (b.length === 5) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) ' + (b[2] < 0 ? '− ' : '+ ') + bs(2) + '·log10(chains) ' + (b[3] < 0 ? '− ' : '+ ') + bs(3) + '·log10(age+1) ' + (b[4] < 0 ? '− ' : '+ ') + bs(4) + '·Δ7d · R² ' + (typeof rg.r2 === 'number' ? rg.r2.toFixed(4) : '—');
  $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f);
 }
 function collectOptions() {
@@ -391,7 +397,7 @@ function syncSortSelect() {
  var M = { implied: 'implied', nethour: 'nethour', odds: 'odds', age: 'age', tvl: 'tvl' };
  sel.value = state.sort === 'rank' ? (state.dir > 0 ? 'rank' : 'other') : (M[state.sort] && state.dir < 0 ? M[state.sort] : 'other');
 }
-/* Size curve (detail): log TVL vs log mcap for ALL value peers, fitted ridge line. */
+/* Size curve (detail). */
 function sizeCurveSvg(r) {
  var peers = (DATA.train && Array.isArray(DATA.train.value_peers)) ? DATA.train.value_peers : [];
  var pts = peers.map(function (p) { return { tvl: p[1], mcap: p[5] }; }).filter(function (c) { return c.tvl && c.mcap; });
@@ -489,7 +495,7 @@ function renderDetail(slug) {
  var sc = sizeCurveSvg(r);
  if (sc) {
   h += '<div style="max-width:560px">' + sc + '</div>'
-   + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Amber line = fitted ridge; blue dots = peers; amber dot = ' + esc(r.name) + '. Log scales.</p>';
+   + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Amber line = fitted ridge; blue = peers; amber dot = ' + esc(r.name) + '. Log scales.</p>';
  } else h += '<p style="color:var(--muted)">Size curve unavailable.</p>';
  h += '<h3>Sensitivity</h3>' + sensitivityTable(r);
  h += '<h3>Comparables</h3>';
@@ -553,43 +559,42 @@ function courtsHtml() {
  }
  var out = '', vt = (DATA.value && Array.isArray(DATA.value.terms)) ? DATA.value.terms : null;
  if (vt) out += tbl('Evidence court — value terms', [{ t: 'Term' }, { t: 'Median miss', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'Tag' }],
-  vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join(''),
-  '<p style="color:var(--muted);font-size:12px;margin-top:6px">Median miss is leave-one-out.</p>');
+  vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join(''));
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : null;
  if (ot) out += tbl('Evidence court — odds terms', [{ t: 'Term' }, { t: 'Brier OOF', n: 1 }, { t: 'AUC OOF', n: 1 }, { t: 'Brier walk-forward', n: 1 }, { t: 'Tag' }],
-  ot.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof (t.brier === undefined ? t.brier_oof : t.brier) === 'number' ? (t.brier === undefined ? t.brier_oof : t.brier).toFixed(3) : '—') + '</td><td class="num">' + (typeof (t.auc === undefined ? t.auc_oof : t.auc) === 'number' ? (t.auc === undefined ? t.auc_oof : t.auc).toFixed(3) : '—') + '</td><td class="num">' + (typeof (t.wf_brier === undefined ? t.brier_wf : t.wf_brier) === 'number' ? (t.wf_brier === undefined ? t.brier_wf : t.wf_brier).toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join(''), '');
+  ot.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof t.brier === 'number' ? t.brier.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.auc === 'number' ? t.auc.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.wf_brier === 'number' ? t.wf_brier.toFixed(3) : '—') + '</td><td>' + esc(t.tag || '') + '</td></tr>'; }).join(''));
  return out;
 }
 function showMethod() {
  var od = DATA.odds || null, ob = '';
- if (od) ob = '<h3>Token odds — logistic model</h3><p>Odds from logistic regression on rankable-or-tokenized peers ('
+ if (od) ob = '<h3>Token odds</h3><p>Odds from logistic regression ('
   + (od.peer_count || '?') + ' peers, base rate ' + (typeof od.base_rate === 'number' ? (od.base_rate * 100).toFixed(0) + '%' : '?')
-  + '). Out-of-fold (5-fold, folds by slug hash) AUC ' + (od.auc_oof || '?') + ', Brier ' + (od.brier_oof || '?') + ' (walk-forward ' + (od.brier_wf || '?')
+  + '). Out-of-fold (5-fold by slug hash) AUC ' + (od.auc_oof || '?') + ', Brier ' + (od.brier_oof || '?') + ' (walk-forward ' + (od.brier_wf || '?')
   + '). Shipped stage ' + (od.stage || '?') + ' (' + ((od.features || []).slice(1).join(', ') || 'age, size, growth')
   + '); rejected: ' + ((od.terms || []).filter(function (t) { return t.tag === 'rejected'; }).map(function (t) { return t.name; }).join(', ') || 'none')
-  + ' (stage chosen on the same OOF metrics). Implied = if-launches × odds (expected value).</p>';
+  + '. Implied = if-launches × odds (expected value).</p>';
  var cal = calibSvg(), cov = (DATA.value && DATA.value.coverage) || {};
  $('method-body').innerHTML =
-  '<p>Implied value is a <strong>ridge regression</strong> on tokenized peers (log<sub>10</sub> market cap from log<sub>10</sub> TVL, chains, age, clamped 7-day change; small penalty; shrunk per-category adjustment), times <strong>token odds</strong> from a logistic model. Huber lost on LOO (×4.00 vs ×3.93) but won walk-forward (×3.31 vs ×3.51); ridge kept on the pre-set LOO rule.</p>'
-  + '<h3>Range and data coverage</h3><p>The P25–P75 band is the point estimate times the empirical leave-one-out residual quantiles'
+  '<p>Implied value is a <strong>ridge regression</strong> on tokenized peers (log<sub>10</sub> market cap from log<sub>10</sub> TVL, chains, age, 7-day change; shrunk category adjustment), times <strong>token odds</strong> from a logistic model. Huber lost LOO (×4.00 vs ×3.93), won walk-forward (×3.31 vs ×3.51); ridge kept on the pre-set LOO rule.</p>'
+  + '<h3>Range and data coverage</h3><p>The P25–P75 band is the point estimate times the empirical LOO residual quantiles'
   + ' (measured: P25–P75 holds ' + (typeof cov.p25_75 === 'number' ? Math.round(cov.p25_75 > 1 ? cov.p25_75 : cov.p25_75 * 100) + '%' : 'about half')
   + ' of held-out caps; P10–P90 holds ' + (typeof cov.p10_90 === 'number' ? Math.round(cov.p10_90 > 1 ? cov.p10_90 : cov.p10_90 * 100) + '%' : 'about 80%')
   + '). Rank ranges are P10–P90 over 1000 seeded row-resample refits. <strong>Grades A–D measure data coverage, not confidence in the value:</strong> '
-  + '<strong>A</strong> 12+ same-category peers, complete data, effect &lt; 0.35 log<sub>10</sub>; '
-  + '<strong>B</strong> 6+ peers, at most one missing field; <strong>C</strong> few peers or a missing field (the default); '
+  + '<strong>A</strong> 12+ peers, complete data, effect &lt; 0.35; '
+  + '<strong>B</strong> 6+ peers, at most one missing field; <strong>C</strong> few peers or a missing field; '
   + '<strong>D</strong> 2+ missing fields, or extreme TVL (&ge;$10B or &lt;$5M). '
-  + ((DATA.selection && DATA.selection.early_tier2_category_relaxed) || 22) + ' of 200 rows are tier 2 (only the category filter failed); the name filter was never relaxed.</p>'
-  + '<h3>Farm economics — what Verdict means</h3><p>Allocation is 7.5% &times; implied &times; deposit &divide; TVL. Deposit $5k below $100M TVL, $10k below $1B, $15k above. '
-  + 'Gas is 18 tx at the cheapest chain&rsquo;s rate; hands-on 2.5 / 3.5 / 5 h (Low / Medium / High) over 12 weeks. <strong>Carry</strong> is the deposit&rsquo;s 4% T-bill return over 12 weeks. '
-  + '<strong>FARM</strong> means net per hour at least $25 AND net clears the carry, '
+  + ((DATA.selection && DATA.selection.early_tier2_category_relaxed) || 22) + ' of 200 rows are tier 2 (category filter only); the name filter was never relaxed.</p>'
+  + '<h3>Farm economics</h3><p>Allocation is 7.5% &times; implied &times; deposit &divide; TVL. Deposit $5k below $100M TVL, $10k below $1B, $15k above. '
+  + 'Gas is 18 tx at the cheapest chain&rsquo;s rate; hands-on 2.5/3.5/5 h (Low/Medium/High) over 12 weeks. <strong>Carry</strong> is the deposit&rsquo;s 4% T-bill return over 12 weeks. '
+  + '<strong>FARM</strong> means net/hour at least $25 AND net clears the carry, '
   + '<strong>MARGINAL</strong> means net positive before carry, anything at or below $0 is <strong>SKIP</strong>. '
   + 'At the $150 / $100 / $50 plan minimum the verdict would read ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
   + ob
-  + (cal ? '<h3>Odds calibration — predicted vs actual</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed = perfect calibration. n≈54 per bin.</p><div style="max-width:560px">' + cal + '</div>' : '')
+  + (cal ? '<h3>Odds calibration</h3><p style="color:var(--muted);font-size:13px">Decile bins of out-of-fold predicted odds; dashed = perfect calibration.</p><div style="max-width:560px">' + cal + '</div>' : '')
   + courtsHtml()
   + '<h3>Limitations</h3><ul>'
-  + '<li>Modest fit: roughly a quarter to a third of log market-cap variance explained; residual spread ~0.85 log<sub>10</sub>.</li>'
-  + '<li>TVL is not value: bridges, custodians and high-TVL/low-fee protocols price below the line. Snapshot is one day (' + esc(DATA.as_of || 'n/a') + ').</li></ul>'
+  + '<li>Modest fit: ~25–33% of log market-cap variance explained; residual spread ~0.85 log<sub>10</sub>.</li>'
+  + '<li>TVL is not value: bridges, custodians and high-TVL/low-fee protocols price below the line. Snapshot (' + esc(DATA.as_of || 'n/a') + ').</li></ul>'
   ;
 }
 function setView(v) {

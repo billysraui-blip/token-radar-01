@@ -37,7 +37,7 @@
 //   slug   = slug length / 20 (placebo: a name-length feature must not predict
 //            token launches, and it is kept in the table to prove it)
 
-import { fnv1a, round4, sigmoid, solveLinear } from './numeric.ts';
+import { fnv1a, inverseDiagonal, round4, sigmoid, solveLinear } from './numeric.ts';
 
 /** One training peer for the odds model. */
 export interface OddsPeer {
@@ -215,6 +215,38 @@ export function fitLogistic(rows: OddsPeer[], stage: number): OddsFit {
     if (Math.abs(gain) < 1e-9) break;
   }
   return { stage, beta, base_rate: round4(base), category_rates: rates, peer_count: rows.length };
+}
+
+/**
+ * Standard errors of a fitted logistic model: the square root of the diagonal
+ * of the inverse penalised Hessian H = X'WX + lambda*I at the fitted beta,
+ * W the Bernoulli variance p(1-p) at the fitted probabilities. This is the
+ * same Hessian the Newton fit solves with, and the design is rebuilt exactly
+ * as fitLogistic builds it (same base rate, same shrunk category rates, same
+ * stage), so the SEs belong to the beta they are shown with. Null when the
+ * beta does not match the stage's design width.
+ */
+export function logisticSes(rows: OddsPeer[], stage: number, beta: number[]): number[] | null {
+  if (rows.length === 0) return null;
+  const baseRate = rows.reduce((s, r) => s + r.y, 0) / rows.length;
+  const base = Math.min(1 - 1e-6, Math.max(1e-6, baseRate));
+  const rates = categoryRatesOf(rows, base);
+  const X = rows.map((r) => designRow(r, stage, base, rates));
+  const d = X[0]!.length;
+  if (beta.length !== d) return null;
+  const hess: number[][] = Array.from({ length: d }, () => new Array<number>(d).fill(0));
+  for (let i = 0; i < X.length; i++) {
+    let z = 0;
+    const row = X[i]!;
+    for (let j = 0; j < d; j++) z += beta[j]! * row[j]!;
+    const p = sigmoid(z);
+    const w = Math.max(p * (1 - p), 1e-12);
+    for (let a = 0; a < d; a++) {
+      for (let b = 0; b < d; b++) hess[a]![b]! += w * row[a]! * row[b]!;
+    }
+  }
+  for (let j = 1; j < d; j++) hess[j]![j]! += ODDS_LAMBDA;
+  return inverseDiagonal(hess).map((v) => Math.sqrt(Math.max(0, v)));
 }
 
 /** The token probability of one peer under a fitted odds model. */

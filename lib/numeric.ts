@@ -37,6 +37,22 @@ export function solveLinear(aIn: number[][], bIn: number[]): number[] {
   return x;
 }
 
+/**
+ * Diagonal of the inverse of a small square matrix: solve against each unit
+ * vector and keep the matching entry. Only the diagonal is ever needed for
+ * standard errors, so the full inverse is never formed.
+ */
+export function inverseDiagonal(aIn: number[][]): number[] {
+  const n = aIn.length;
+  const out = new Array<number>(n).fill(0);
+  for (let j = 0; j < n; j++) {
+    const e = new Array<number>(n).fill(0);
+    e[j] = 1;
+    out[j] = solveLinear(aIn, e)[j]!;
+  }
+  return out;
+}
+
 /** Median of a list of numbers (0 for an empty list). */
 export function median(values: number[]): number {
   if (values.length === 0) return 0;
