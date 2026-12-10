@@ -40,7 +40,7 @@ function econOf(r) {
  var dep = state.dep || (typeof r.deposit_usd === 'number' ? r.deposit_usd : (r.tvl_usd >= 1e9 ? 15000 : r.tvl_usd >= 1e8 ? 10000 : 5000));
  var wks = state.wks || ECON.weeks;
  var hrs = hoursOf(r) * wks / ECON.weeks;
- var cost = typeof r.cost_usd === 'number' ? r.cost_usd : Math.round(1800 * gasRate(r)) / 100;
+ var cost = ov ? Math.round((6 + wks) * gasRate(r) * 100) / 100 : (typeof r.cost_usd === 'number' ? r.cost_usd : Math.round(1800 * gasRate(r)) / 100);
  var gross = ov ? (state.drop || ECON.dropShare) * r.implied_value_usd * dep / Math.max(1, r.tvl_usd) : (typeof r.expected_allocation_usd === 'number' ? r.expected_allocation_usd : ECON.dropShare * r.implied_value_usd * dep / Math.max(1, r.tvl_usd));
  var carry = ov ? Math.round(dep * ECON.carryRate * wks / 52 * 100) / 100 : (typeof r.carry_usd === 'number' ? r.carry_usd : Math.round(dep * ECON.carryRate * ECON.weeks / 52 * 100) / 100);
  var net = ov ? Math.round((gross - cost) * 100) / 100 : (typeof r.net_usd === 'number' ? r.net_usd : Math.round((gross - cost) * 100) / 100);
@@ -225,13 +225,13 @@ function renderSummary() {
  var od = DATA.odds || null, vt = (DATA.value && Array.isArray(DATA.value.terms)) ? DATA.value.terms : [];
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : [];
  var vk = vt.filter(function (t) { return t.tag === 'kept'; }).length;
- var ok = ot.filter(function (t) { return t.tag === 'kept'; }).length, oRej = ot.filter(function (t) { return t.tag === 'rejected'; }).length;
+ var ok = ot.filter(function (t) { return t.tag === 'kept'; }).length;
  var cov = (DATA.value && DATA.value.coverage) || {};
  var cards = [
   ['LOO miss', '×' + (DATA.validation && DATA.validation.loo ? DATA.validation.loo.median_miss_factor.toFixed(2) : '—'), '128 peers'],
   ['Range honesty', Math.round(cov.p25_75 || 0) + '% / ' + Math.round(cov.p10_90 || 0) + '%', 'P25–P75 / P10–P90'],
   ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · WF ' + od.brier_wf.toFixed(3) : ''],
-  ['Terms kept', vk + '/' + vt.length + ' · ' + ok + ' kept · ' + oRej + ' rejected', 'value · odds'],
+  ['Terms kept', vk + '/' + vt.length + ' value · ' + ok + '/' + ot.length + ' odds', 'kept terms'],
   ['Farm verdicts', farmCount() + ' FARM of ' + ROWS.length, (vc ? (vc.MARGINAL || 0) + ' marginal · ' + (vc.SKIP || 0) + ' skip' : '')],
   ['Watchlist', (DATA.watchlist_size || 0) + ' / ' + (DATA.watchlist_size || 0), 'median implied ' + fmtUsd(med)],
  ];
@@ -293,7 +293,7 @@ function resetFilters() {
  state.sort = 'implied'; state.dir = -1;
  readControls(); renderBoard();
 }
-var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'No-token age'], ['odds', 'Token odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['verdict', 'Verdict'], ['nethour', 'Net/hour']];
+var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'No-token age'], ['odds', 'Token odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['verdict', 'Verdict'], ['nethour', 'Net/hour (before carry)']];
 function oddsBar(o) {
  if (o === null) return '<span style="color:var(--muted)">n/a</span>';
  return '<div class="odds"><span class="num">' + (o * 100).toFixed(1) + '%</span><div class="track"><i style="left:0;width:' + Math.max(1, o * 100).toFixed(1) + '%"></i></div></div>';
@@ -363,7 +363,7 @@ function renderBoard() {
     + '<div class="sandbox" style="margin-top:10px"><label>Deposit <b>' + (state.dep ? '$' + state.dep.toLocaleString('en-US') : 'standard') + '</b><span><button type="button" class="btn" data-dep="1000">$1k</button> <button type="button" class="btn" data-dep="5000">$5k</button> <button type="button" class="btn" data-dep="25000">$25k</button> <button type="button" class="btn" data-dep="0">Std</button></span></label>'
     + '<label>Drop to users <select id="fs-drop"><option value="0.05">5%</option><option value="0.075">7.5%</option><option value="0.1">10%</option></select></label>'
     + '<label>Weeks <select id="fs-wks"><option value="8">8</option><option value="12">12</option><option value="26">26</option></select></label></div>'
-    + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Sandbox re-prices every row; verdicts and net/hour update.</p>';
+    + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Sandbox re-prices board rows only; detail uses standard deposit.</p>';
    $('fs-drop').value = String(state.drop || 0.075);
    $('fs-wks').value = String(state.wks || 12);
    hero.querySelectorAll('[data-dep]').forEach(function (b) { b.addEventListener('click', function () { state.dep = +b.getAttribute('data-dep'); renderBoard(); }); });
@@ -404,7 +404,7 @@ function sizeCurveSvg(r) {
  return s + '</svg>';
 }
 function sensitivityTable(r) {
- var gas = Math.round(18 * gasRate(r) * 100) / 100, e = econOf(r);
+ var e = econOf(r), gas = e.cost;
  var be = (gas + e.carry) * Math.max(1, r.tvl_usd) / Math.max(1, r.implied_value_usd * e.deposit) * 100;
  var rows = [0.025, 0.075, 0.15].map(function (sh) {
   var net = sh * r.implied_value_usd * e.deposit / Math.max(1, r.tvl_usd) - gas - e.carry;
@@ -444,7 +444,7 @@ function ladderHtml(r) {
   + bar('Size curve', rg, '×' + (rg / r.tvl_usd).toFixed(3) + ' · ' + fmtUsd(rg))
   + bar('Category', ifl, '×' + Math.pow(10, ce).toFixed(2) + ' · ' + fmtUsd(ifl))
   + bar('Token odds', r.implied_value_usd, '×' + (od === null ? '—' : od.toFixed(2)) + ' · ' + fmtUsd(r.implied_value_usd))
-  + '</div><p style="color:var(--muted);font-size:12px;margin-top:6px">Log scale from $1M. R² ' + (typeof m.r2 === 'number' ? m.r2.toFixed(2) : '—') + ' · cat peers ' + (m.peer_category_count || 0) + ' · stage ' + (DATA.odds ? DATA.odds.stage : '?') + ' · AUC ' + (DATA.odds && typeof DATA.odds.auc_oof === 'number' ? DATA.odds.auc_oof.toFixed(3) : '—') + '.</p>';
+  + '</div><p style="color:var(--muted);font-size:12px;margin-top:6px">Log scale. R² ' + (typeof m.r2 === 'number' ? m.r2.toFixed(2) : '—') + ' · cat peers ' + (m.peer_category_count || 0) + ' · stage ' + (DATA.odds ? DATA.odds.stage : '?') + ' · AUC ' + (DATA.odds && typeof DATA.odds.auc_oof === 'number' ? DATA.odds.auc_oof.toFixed(3) : '—') + '.</p>';
  var oc = r.odds_components;
  if (oc) {
   var sum = 0;
@@ -472,9 +472,11 @@ function scenHtml(r) {
  var sc = [['TVL halves', imp(r.tvl_usd / 2, ag, r.change_7d)], ['TVL doubles', imp(r.tvl_usd * 2, ag, r.change_7d)], ['7-day +20%', imp(r.tvl_usd, ag, (r.change_7d || 0) + 20)], ['7-day −20%', imp(r.tvl_usd, ag, (r.change_7d || 0) - 20)], ['One more year, no token', imp(r.tvl_usd, ag + 365, r.change_7d)]];
  return '<h3>If its record changed</h3><div class="table-wrap"><table class="sens"><tbody>'
   + sc.map(function (s) { return '<tr><td>' + s[0] + '</td><td class="num">' + fmtUsd(s[1]) + '</td><td class="num">×' + (s[1] / base).toFixed(2) + ' vs today</td></tr>'; }).join('')
-  + '</tbody></table></div>';
+  + '</tbody></table></div>'
+  + '<p style="color:var(--muted);font-size:12px">Growth beta -1.43: higher growth lowers odds.</p>';
 }
 function renderDetail(slug) {
+ state.dep = state.drop = state.wks = 0;
  var r = rowBySlug(slug);
  if (!r) return;
  var conf = typeof r.confidence === 'string' ? r.confidence.toUpperCase() : '';
@@ -495,13 +497,13 @@ function renderDetail(slug) {
   + '<p style="color:var(--muted);font-size:13px;margin-top:10px">P25–P75 ' + (band ? fmtUsd(band[0]) + ' – ' + fmtUsd(band[1]) : 'n/a') + ' · coverage ' + (conf || '–') + ' (' + pc + ' peer' + (pc === 1 ? '' : 's') + ') · 7-day ' + fmtPct(r.change_7d) + ' · age ' + fmtAge(r.age_days) + ' · deposit $' + e.deposit.toLocaleString('en-US') + '.</p>';
  var farmbox = '<div class="farmbox"><h3>Farm plan — <span class="verdict v-' + e.verdict + '">' + e.verdict + '</span></h3><dl class="detail-grid">'
   + [['Expected drop', '$' + e.gross.toFixed(2)], ['Fees', '$' + e.cost.toFixed(2)], ['Carry', '$' + e.carry.toFixed(2)], ['Net after carry', (e.netAfter < 0 ? '-$' : '+$') + Math.abs(e.netAfter).toFixed(2)], ['Net / hour', fmtPerHour(e.netPerHour)], ['Pays-from ticket', (typeof r.pays_from_ticket_usd === 'number' ? fmtUsd(r.pays_from_ticket_usd) : 'none')], ['Breakeven odds', (typeof r.breakeven_odds === 'number' ? r.breakeven_odds.toFixed(2) : 'n/a')], ['Deposit', '$' + e.deposit.toLocaleString('en-US')]].map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '</dd></div>'; }).join('') + '</dl>'
-  + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Pays-from = smallest deposit clearing $25/h + carry; breakeven = odds needed to FARM at this deposit (&gt;1: never).</p></div>';
+  + '<p style="color:var(--muted);font-size:12px;margin-top:6px">Pays-from = smallest deposit clearing $25/h + carry; breakeven = odds needed to FARM at this deposit (&gt;1: never). Steps use the $' + r.capital_usd + ' minimum capital; verdict uses the standard deposit.</p></div>';
  var left = ladderHtml(r) + scenHtml(r);
  var sc = sizeCurveSvg(r);
  left += '<h3>Size curve</h3>';
  if (sc) {
   left += '<div style="max-width:560px">' + sc + '</div>'
-   + '<p style="color:var(--muted);font-size:12px;margin-top:6px">OLS line; blue peers; dot = ' + esc(r.name) + '.</p>';
+   + '<p style="color:var(--muted);font-size:12px;margin-top:6px">OLS line; dot = ' + esc(r.name) + '.</p>';
  } else left += '<p style="color:var(--muted)">Size curve unavailable.</p>';
  left += '<h3>Sensitivity</h3>' + sensitivityTable(r);
  var ob = (DATA.ols || {}).beta || [];
@@ -518,7 +520,7 @@ function renderDetail(slug) {
    return '<li><b>' + esc(action) + '</b>' + (tail ? '<span class="cost">' + esc(tail) + '</span>' : '') + '</li>';
   }).join('') + '</ol>';
  } else right += '<p style="color:var(--muted)">No farm plan in this dataset.</p>';
- right += '<p style="color:var(--muted);font-size:13px;margin-top:10px">Cadence: one action a week; hold ' + (typeof r.hold_days === 'number' ? r.hold_days : (r.age_days == null ? 30 : r.age_days < 180 ? 60 : r.age_days < 365 ? 45 : 30)) + '+ days. Never pay to claim.</p>';
+ right += '<p style="color:var(--muted);font-size:13px;margin-top:10px">Cadence: weekly; hold ' + (typeof r.hold_days === 'number' ? r.hold_days : (r.age_days == null ? 30 : r.age_days < 180 ? 60 : r.age_days < 365 ? 45 : 30)) + '+ days. Never pay to claim.</p>';
  var dr = (DATA.economics && DATA.economics.exit_trigger_weekly_drop_pct) || -16.98;
  right += '<p style="color:var(--muted);font-size:13px;margin-top:6px">Exit trigger: exit if TVL falls to ' + (typeof r.exit_trigger_tvl_usd === 'number' ? fmtUsd(r.exit_trigger_tvl_usd) : 'n/a') + ' (a ' + dr.toFixed(2) + '% week, 5th percentile of 7-day changes).</p>';
  right += '<h3>What-if sandbox</h3>'
@@ -572,7 +574,7 @@ function courtsHtml(which) {
    '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
    + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
    + '<tr><td>In own 80% interval (LOO)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>')
-  + '<p style="color:var(--muted);font-size:12px">Bands = OLS LOO residuals; Measured = share inside.</p>';
+  + '<p style="color:var(--muted);font-size:12px">Bands = OLS LOO residuals.</p>';
  }
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : null;
  if (!ot) return '';
@@ -596,7 +598,7 @@ function valueScatter() {
  s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(beta[0] + beta[1] * x0).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(beta[0] + beta[1] * x1).toFixed(1) + '" stroke="#f0b429" stroke-width="2"/>';
  pts.forEach(function (c) { s += '<circle cx="' + X(c.x).toFixed(1) + '" cy="' + Y(c.y).toFixed(1) + '" r="3" fill="' + (c.nw ? '#f07f2e' : '#7aa7ff') + '"/>'; });
  s += '<text x="' + (W / 2) + '" y="' + (H - 4) + '" fill="#93a0b8" font-size="11" text-anchor="middle">TVL (log) vs market cap (log)</text></svg></div>';
- s += '<p style="color:var(--muted);font-size:12px">Blue = peers; orange = listed &lt;1y ago. Line = OLS.</p>';
+ s += '<p style="color:var(--muted);font-size:12px">Blue = peers; orange = listed &lt;1y. Line = OLS.</p>';
  return s;
 }
 function cohortHtml() {
@@ -615,7 +617,7 @@ function showMethod() {
   + '.</p>';
  var cal = calibSvg();
  $('method-body').innerHTML =
-  '<p>Implied = <strong>OLS</strong> on peers (log<sub>10</sub> mcap from log<sub>10</sub> TVL + shrunk category effect) × <strong>token odds</strong> (logistic). Ridge lost LOO ×3.93 vs ×3.33, WF ×3.51 vs ×2.77, rolling ×3.29 vs ×2.85; OLS adopted.</p>'
+  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL + category effect) × <strong>token odds</strong>. Ridge lost LOO ×3.93 vs ×3.33, WF ×3.51 vs ×2.77, rolling ×3.29 vs ×2.85; OLS adopted.</p>'
   + '<div class="m2"><div>'
   + courtsHtml('value')
   + valueScatter()
@@ -625,18 +627,18 @@ function showMethod() {
   + (cal ? '<h3>Odds calibration</h3><p style="color:var(--muted);font-size:13px">Decile bins; dashed = perfect.</p><div style="max-width:560px">' + cal + '</div>' : '')
   + cohortHtml()
   + '</div></div>'
-  + '<h3>Range and data coverage</h3><p><strong>Grades A–D = data coverage, not confidence in the value:</strong> '
-  + '<strong>A</strong> 12+ peers, complete data, effect &lt; 0.35 log<sub>10</sub>; '
-  + '<strong>B</strong> 6+ peers, ≤1 missing field; <strong>C</strong> few peers / a missing field; '
+  + '<h3>Range and data coverage</h3><p><strong>Grades A–D = data coverage, not value confidence:</strong> '
+  + '<strong>A</strong> 12+ peers, effect &lt; 0.35 log<sub>10</sub>; '
+  + '<strong>B</strong> 6+ peers, ≤1 missing field; <strong>C</strong> few peers; '
   + '<strong>D</strong> 2+ missing / extreme TVL (&ge;$10B, &lt;$5M). '
   + ((DATA.selection && DATA.selection.early_tier2_category_relaxed) || 22) + ' of 200 rows are tier 2 (category filter only); name filter kept.</p>'
-  + '<h3>Farm economics</h3><p>Allocation = 7.5% &times; implied &times; deposit &divide; TVL; deposit 0.02% of TVL (cap $10K, floor $10); gas 18 tx, cheapest chain; 2.5/3.5/5 h, 12 wks; carry 4%/12 wks. '
+  + '<h3>Farm economics</h3><p>Allocation = 7.5% &times; implied &times; deposit &divide; TVL; deposit 0.02% of TVL (cap $10K, floor $10); gas 18 tx; 2.5-5 h, 12 wks; carry 4%/12 wks. '
   + '<strong>FARM</strong>: net/h &ge; $25 and net clears carry; '
   + '<strong>MARGINAL</strong>: net &gt; 0; else <strong>SKIP</strong>. '
   + 'At $150/$100/$50: ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
   + '<h3>Limitations</h3><ul>'
-  + '<li>Modest fit: ~26% of variance explained; residual spread ~0.87 log<sub>10</sub>.</li>'
-  + '<li>TVL is not value: bridges and custodians price below the line.</li></ul>'
+  + '<li>Modest fit: R² 0.26; residual SD ~0.87 log<sub>10</sub>.</li>'
+  + '<li>TVL is not value: bridges price below the line.</li></ul>'
   ;
 }
 function setView(v) {
