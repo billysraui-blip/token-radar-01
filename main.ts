@@ -111,10 +111,16 @@ const shots = copyTree(join(here, 'screenshots'), join(out, 'screenshots'));
 // dashboard and screenshots exist.
 if (dashFiles.length > 0 && shots.length > 0) {
   try {
-    writeFileSync(
-      join(out, 'dossier.json'),
-      buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: DASHBOARD_CAPS }),
-    );
+    const dossierBytes = buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: DASHBOARD_CAPS });
+    // Truncation guard: buildDossier silently cuts dashboard source at the
+    // text cap, so a dossier that hit the cap (or carries the cut marker) is
+    // a failed build, not a shippable one. Fails before anything is written.
+    const dossierText = JSON.parse(new TextDecoder('utf-8').decode(dossierBytes)).text;
+    if (Buffer.byteLength(dossierText, 'utf8') >= TEXT_MAX_BYTES || dossierText.includes('[Cut at')) {
+      process.stderr.write(`token radar: dossier text hit the ${TEXT_MAX_BYTES} B cap (truncated): trim dashboard source and rerun\n`);
+      process.exit(1);
+    }
+    writeFileSync(join(out, 'dossier.json'), dossierBytes);
     chmodSync(join(out, 'dossier.json'), 0o644);
   } catch (err) {
     process.stderr.write(`token radar: dossier failed: ${err instanceof Error ? err.message : String(err)}\n`);
