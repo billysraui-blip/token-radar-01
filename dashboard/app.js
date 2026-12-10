@@ -534,7 +534,7 @@ function renderLedger() {
   return true;
  });
  $('ledger-count').textContent = state.liveOnly
-  ? list.length + ' of ' + TOK.length + ' live-token protocols · ' + ((DATA.train && Array.isArray(DATA.train.value_peers)) ? DATA.train.value_peers.length : 0) + ' priced comps fit the size curve'
+  ? list.length + ' of ' + TOK.length + ' live-token protocols · ' + (DATA.train ? DATA.train.value_peers.length : 0) + ' priced comps fit the size curve'
   : list.length + ' of ' + LEDGER.length + ' protocols';
  $('ledger-body').innerHTML = list.map(function (p) {
   return '<tr><td><div class="name"><b>' + esc(p.name) + '</b><span>' + esc(p.slug) + '</span></div></td>'
@@ -566,7 +566,7 @@ function bse(c, ix) { if (!c || !Array.isArray(c.beta) || !Array.isArray(c.se) |
 function renderEvidence() {
  var el = $('evidence');
  if (!el) return;
- el.innerHTML = courtsHtml('value') + courtsHtml('odds');
+ el.innerHTML = '<div>' + courtsHtml('value') + '</div><div>' + courtsHtml('odds') + '</div>';
 }
 function courtsHtml(which) {
  if (which === 'value') {
