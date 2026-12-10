@@ -1578,7 +1578,7 @@ export function buildRadar(snapshot: Snapshot): {
         beta: oddsFit.beta.map(round4),
         se: (oddsSe ?? []).map(round4),
         features: [...ODDS_STAGES[oddsValidation.shipped_stage]!.features],
-        method: 'SE = sqrt(diag(inv(X\'WX + lambda I))) at the fitted beta (penalised Hessian)',
+        method: 'SE = sqrt(diag(inv(X\'WX + lambda I))), lambda = 1, intercept unpenalised, at the fitted beta (penalised Hessian)',
         stage: oddsValidation.shipped_stage,
       },
     },
