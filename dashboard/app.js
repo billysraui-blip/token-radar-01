@@ -577,12 +577,11 @@ function courtsHtml(which) {
   var cov = (DATA.value && DATA.value.coverage) || {}, rh = (DATA.validation && DATA.validation.range_honesty) || null;
   return tbl('Value terms — 128 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
    vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_median_miss === 'number' ? t.wf_median_miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + (t.tag === 'kept' ? 'kept — helps' : t.tag === 'dropped' ? 'dropped — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
-  + '<p style="color:var(--muted);font-size:12px">Sequential additions; kept if LOO and a WF protocol improve.</p>'
+  + '<p style="color:var(--muted);font-size:12px">Sequential additions; kept if LOO + WF improve.</p>'
   + tbl('Range honesty', [{ t: 'Band' }, { t: 'Stated', n: 1 }, { t: 'Measured', n: 1 }],
    '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
    + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
-   + '<tr><td>In own 80% interval (LOO)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>')
-  + '<p style="color:var(--muted);font-size:12px">Bands = OLS LOO residuals.</p>';
+   + '<tr><td>In own 80% interval (LOO)</td><td class="num">' + (rh ? rh.in_range + ' / ' + rh.n : '—') + '</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '%' : '—') + '</td></tr>');
  }
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : null;
  if (!ot) return '';
