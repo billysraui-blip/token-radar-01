@@ -330,13 +330,18 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
 
 // ---------------------------------------------------------------- economics
 //
-// Farm verdicts, v1.2. The farm plan's $50 / $100 / $150 is the MINIMUM test
+// Farm verdicts, v1.2 (deposit rule revised v1.7). The farm plan's $50 / $100 / $150 is the MINIMUM test
 // position that establishes activity. The verdict is judged on a disclosed
-// STANDARD position at the same 3:2:1 TVL tiers, 100x the minimum — because at
-// the minimum position the deposit-scaled allocation below is smaller than gas
-// on every row, so a verdict column judged on it would read SKIP 174 / MARGINAL 26 / FARM 0 and
-// say almost nothing. The sensitivity grid carries the small-deposit outcome too, so
-// the reader can see exactly where the verdict flips.
+// PROPORTIONAL position (v1.7): 0.02% of the protocol's TVL, capped at $10,000
+// and floored at $10 — a pro-rata share of the pool being farmed, so a small
+// protocol is farmed with a small ticket and a large protocol never asks for
+// more than $10,000. It replaces the v1.2 tiered $15,000 / $10,000 / $5,000
+// standard position: measured on this snapshot the verdict moves from
+// FARM 14 / MARGINAL 145 / SKIP 41 to FARM 9 / MARGINAL 141 / SKIP 50
+// (top 10 unchanged at 1 / 8 / 1) — the verdict stays discriminative, it does
+// not explode or collapse, and 38 of 200 rows change verdict, each for the
+// stated pro-rata reason. The sensitivity grid carries the other-deposit
+// outcomes too, so the reader can see exactly where the verdict flips.
 //
 // Formula (all parameters disclosed, none fitted):
 //   expected_allocation_usd = DROP_SHARE x implied_value_usd x deposit_usd / tvl_usd
@@ -354,9 +359,20 @@ export function farmPlan(p: SnapshotProtocol, ageDays: number | null): FarmOutco
 // Impermanent loss, slippage, price moves and any opportunity cost of the
 // deposit beyond the carry above are EXCLUDED and stated as excluded.
 // Verdict: FARM when net per hour is at least the hurdle wage AND net clears
-// the carry, MARGINAL when net is positive, SKIP below $0. The implied value
-// fed in here is the EXPECTED value (value-if-launches x token odds), so the
+// the carry, MARGINAL when net is positive but either test fails; SKIP when net is not
+// positive. The implied value fed in here is the EXPECTED value (value-if-launches x token odds), so the
 // allocation — and the verdict — already discount for the chance of no token.
+//
+// Two derived figures, v1.7, both solved from the same formula, not assumed:
+//   pays_from_ticket_usd = the smallest deposit (USD) that clears BOTH the
+//   $25/h hurdle and the carry test. It is null when no deposit can clear
+//   both: that happens exactly when the allocation per $1 of deposit is at or
+//   below the carry rate, so the carry test can never pass however large the
+//   ticket. The ticket is a solved break-even, not a recommendation.
+//   breakeven_odds = the token odds at which the row's value-if-launches
+//   would just reach the FARM bar (the larger of the hurdle-implied and the
+//   carry-implied value, divided by value-if-launches). Above 1 it means the
+//   row cannot FARM at any odds, even if the token were certain.
 
 /** Every economic parameter the verdict uses, in one place. */
 export const ECONOMICS = {
@@ -372,8 +388,12 @@ export const ECONOMICS = {
   tx_count: 18,
   /** Hands-on hours over the horizon, by plan effort (setup + weekly actions + exit). */
   hours_by_effort: { Low: 2.5, Medium: 3.5, High: 5.0 } as Record<string, number>,
-  /** Standard position by TVL tier: >=$1B / >=$100M / below (100x the plan minimum). */
-  standard_deposit_by_tier: { high: 15_000, mid: 10_000, low: 5_000 },
+  /** Proportional position (v1.7): this share of the protocol's TVL, within the cap and floor. */
+  deposit_rate: 0.0002,
+  /** Largest verdict position, whatever the TVL. */
+  deposit_cap_usd: 10_000,
+  /** Smallest verdict position, whatever the TVL. */
+  deposit_floor_usd: 10,
   /** Sensitivity grid axes: deposits (USD) x drop shares. */
   sensitivity_deposits: [5_000, 10_000, 15_000],
   sensitivity_drop_shares: [0.025, 0.075, 0.15],
@@ -392,11 +412,9 @@ export const ECONOMICS = {
   } as Record<string, number>,
 } as const;
 
-/** The standard position for a protocol, by its TVL tier. */
-export function standardDepositFor(tvlUsd: number): number {
-  if (tvlUsd >= 1_000_000_000) return ECONOMICS.standard_deposit_by_tier.high;
-  if (tvlUsd >= 100_000_000) return ECONOMICS.standard_deposit_by_tier.mid;
-  return ECONOMICS.standard_deposit_by_tier.low;
+/** The verdict position for a protocol: 0.02% of its TVL, capped at $10,000 and floored at $10. */
+export function proportionalDepositFor(tvlUsd: number): number {
+  return Math.min(ECONOMICS.deposit_cap_usd, Math.max(ECONOMICS.deposit_floor_usd, ECONOMICS.deposit_rate * tvlUsd));
 }
 
 /** Disclosed gas estimate per transaction on a chain (USD). */
@@ -436,18 +454,24 @@ export interface FarmEconomics {
   net_after_carry_usd: number;
   /** Net USD at [deposit rows] x [drop-share columns]; axes in ECONOMICS. */
   sensitivity_net_usd: number[][];
+  /** Smallest deposit clearing both the $25/h hurdle and the carry test; null when no deposit can. */
+  pays_from_ticket_usd: number | null;
+  /** Token odds at which value-if-launches would just reach the FARM bar; null when value-if-launches is unknown. */
+  breakeven_odds: number | null;
 }
 
 /**
  * Score one row's farm economics at a given deposit. `impliedValueUsd` is the
  * row's model-implied value (expected value: value-if-launches x token odds),
  * `chain` its cheapest chain, `effort` its plan effort, `tvlUsd` its TVL.
- * Pure and deterministic: the same inputs always give the same verdict.
+ * `impliedIfLaunchesUsd`, when given, is the value-if-launches the expected
+ * value was built from; it is needed only for breakeven_odds, which divides
+ * by it. Pure and deterministic: the same inputs always give the same verdict.
  * Verdict: FARM only when net per hour clears the hurdle wage AND net clears
  * the carry (the deposit could have earned the T-bill rate instead);
  * MARGINAL when net is positive but either test fails; SKIP when net is not
- * positive. The carry test is what makes FARM selective: at the $15,000 tier
- * the carry alone is $138.46, so a row must clear that as well as $25/hour.
+ * positive. The carry test is what makes FARM selective: at the $10,000 cap
+ * the carry alone is $92.31, so a row must clear that as well as $25/hour.
  */
 export function farmEconomicsAtDeposit(
   impliedValueUsd: number,
@@ -455,6 +479,7 @@ export function farmEconomicsAtDeposit(
   chain: string,
   effort: 'Low' | 'Medium' | 'High',
   deposit: number,
+  impliedIfLaunchesUsd?: number,
 ): FarmEconomics {
   const cost = round2(ECONOMICS.tx_count * gasUsdPerTx(chain));
   const hours = hoursForEffort(effort);
@@ -473,6 +498,25 @@ export function farmEconomicsAtDeposit(
       round2((share * impliedValueUsd * d) / Math.max(1, tvlUsd) - cost),
     ),
   );
+  // Pays-from ticket: the smallest deposit clearing BOTH tests, solved from
+  // net = a * deposit - cost with a = allocation per $1 of deposit.
+  const carryRate = (ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52;
+  const allocPerDollar = (ECONOMICS.drop_share * impliedValueUsd) / Math.max(1, tvlUsd);
+  let paysFrom: number | null = null;
+  if (allocPerDollar > 0) {
+    const depHour = (ECONOMICS.hurdle_wage_usd_per_hour * hours + cost) / allocPerDollar;
+    const depCarry = allocPerDollar > carryRate ? cost / (allocPerDollar - carryRate) : Infinity;
+    const solved = Math.max(depHour, depCarry);
+    paysFrom = Number.isFinite(solved) ? round2(solved) : null;
+  }
+  // Breakeven odds at this row's deposit: the implied value that just reaches
+  // the FARM bar, over value-if-launches. Above 1 the row cannot FARM at any odds.
+  let breakeven: number | null = null;
+  if (impliedIfLaunchesUsd !== undefined && impliedIfLaunchesUsd > 0 && deposit > 0) {
+    const implHour = ((ECONOMICS.hurdle_wage_usd_per_hour * hours + cost) * Math.max(1, tvlUsd)) / (ECONOMICS.drop_share * deposit);
+    const implCarry = ((cost + deposit * carryRate) * Math.max(1, tvlUsd)) / (ECONOMICS.drop_share * deposit);
+    breakeven = Math.round((Math.max(implHour, implCarry) / impliedIfLaunchesUsd) * 1e4) / 1e4;
+  }
   return {
     verdict,
     net_usd: net,
@@ -484,17 +528,20 @@ export function farmEconomicsAtDeposit(
     carry_usd: carry,
     net_after_carry_usd: round2(net - carry),
     sensitivity_net_usd: sensitivityNetUsd,
+    pays_from_ticket_usd: paysFrom,
+    breakeven_odds: breakeven,
   };
 }
 
 /**
- * Score one row's farm economics at the standard position for its TVL tier.
+ * Score one row's farm economics at the proportional position for its TVL.
  */
 export function farmEconomics(
   impliedValueUsd: number,
   tvlUsd: number,
   chain: string,
   effort: 'Low' | 'Medium' | 'High',
+  impliedIfLaunchesUsd?: number,
 ): FarmEconomics {
-  return farmEconomicsAtDeposit(impliedValueUsd, tvlUsd, chain, effort, standardDepositFor(tvlUsd));
+  return farmEconomicsAtDeposit(impliedValueUsd, tvlUsd, chain, effort, proportionalDepositFor(tvlUsd), impliedIfLaunchesUsd);
 }

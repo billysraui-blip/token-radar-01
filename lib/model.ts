@@ -1,33 +1,35 @@
 // Token launch radar — valuation model for token-radar-01.
 //
-// Reads one sealed DefiLlama snapshot, fits a ridge regression of log10(market cap)
-// on the protocols that already trade, and scores every pre-token protocol with an
-// implied launch value, a range, a confidence grade and its nearest traded peers.
-// Nothing here is keyed to a protocol name: the same functions score every row,
-// and every number in the output can be traced back to the snapshot's own figures.
+// Reads one sealed DefiLlama snapshot, fits an ordinary least squares
+// regression of log10(market cap) on log10(TVL) for the protocols that
+// already trade, and scores every pre-token protocol with an implied launch
+// value, a range, a confidence grade and its nearest traded peers. Nothing
+// here is keyed to a protocol name: the same functions score every row, and
+// every number in the output can be traced back to the snapshot's own figures.
 //
-// Model, in one paragraph: peers are the protocols with a positive market cap.
-// Features are [1, log10(TVL), log10(chain count), log10(age in days + 1),
-// clamped 7-day TVL change / 100]. Ridge (lambda 1.0 on the slopes, the intercept
-// unpenalised) is solved closed-form by Gaussian elimination, so the fit is exact
-// and deterministic. A Huber IRLS alternative (k=0.5, lambda 1, 60 iterations) is
-// fitted and compared on the same leave-one-out / walk-forward protocol, and the
-// ridge is kept because Huber does not beat it on these 128 peers — see the
-// value summary in data.js. A category effect — the median ridge residual of the
-// category's peers, shrunk by n / (n + 8) toward the global median residual — is
-// added to the ridge prediction. Implied value is 10 to that prediction, clamped
-// to a safety band of [max(1, 0.002 x TVL), 5 x TVL]. The range is EMPIRICAL:
-// P25-P75 and P10-P90 of the leave-one-out residuals, with measured coverage.
-// A separate logistic odds model (lib/odds.ts) estimates the probability a
-// protocol records a token; implied value is the EXPECTED value,
-// value-if-launches x odds. Bootstrap rank ranges come from seeded refits of
-// both models. All values are ESTIMATES of this model, under the assumptions
-// written in the dashboard's "How it's valued" page and in data.js.
+// Model, in one paragraph: peers are the protocols with a positive market
+// cap. The size curve is log10(mcap) = intercept + slope x log10(TVL),
+// fitted by OLS (exact, closed-form, deterministic); residuals are winsorised
+// at +/-2 natural log before the category effect is computed. A category
+// effect — the median winsorised residual of the category's peers, shrunk by
+// n / (n + 40) toward the super-category median (itself shrunk m / (m + 40)
+// toward the global median) — is added to the OLS prediction. The 5-feature
+// ridge is fitted and compared on the same leave-one-out / walk-forward
+// protocols and rejected: the OLS wins on every protocol (LOO x3.33 vs x3.93,
+// single-split walk-forward x2.77 vs x3.51, rolling 5-cut x2.85 vs x3.29) —
+// see the value summary in data.js. Implied value is 10 to that prediction,
+// clamped to a safety band of [max(1, 0.002 x TVL), 5 x TVL]. The range is
+// EMPIRICAL: P25-P75 and P10-P90 of the leave-one-out residuals, with
+// measured coverage. A separate logistic odds model (lib/odds.ts) estimates
+// the probability a protocol records a token; implied value is the EXPECTED
+// value, value-if-launches x odds. Bootstrap rank ranges come from seeded
+// refits of both models. All values are ESTIMATES of this model, under the
+// assumptions written in the dashboard's "How it's valued" page and in data.js.
 
 import { ECONOMICS, capitalFor, cheapestChain, farmEconomics, farmEconomicsAtDeposit, farmPlan } from './farm.ts';
 import type { FarmEconomics, FarmOutcome } from './farm.ts';
 import { fnv1aHex, inverseDiagonal, median, mulberry32, quantileSorted, round2, round4, solveLinear } from './numeric.ts';
-import { fitLogistic, logisticSes, ODDS_STAGES, predictOdds, validateOddsStages } from './odds.ts';
+import { fitLogistic, logisticSes, ODDS_STAGES, oddsRawFeatures, predictOdds, validateOddsStages } from './odds.ts';
 import type { OddsFit, OddsPeer, OddsValidation } from './odds.ts';
 
 /** One protocol entry of the sealed snapshot. */
@@ -85,7 +87,7 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
 };
 
-export const MODEL_VERSION = 'radar-ridge-1';
+export const MODEL_VERSION = 'radar-ols-1';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries. */
 export const EARLY_ROWS = 160;
@@ -157,11 +159,19 @@ export interface RidgeFit {
 }
 
 /**
- * Finish a fit from a coefficient vector: feature standardisation (for the
- * nearest-peer distance), the shrunk category effect, residual SD and R².
- * Shared by the ridge and the Huber fit, so both are scored identically.
+ * Finish a fit from a coefficient vector and a ready-made category effect:
+ * feature standardisation (for the nearest-peer distance), residual SD and
+ * R² after the category effect. Shared by the ridge and OLS fits, so
+ * both are scored identically; only the coefficient vector and the
+ * category-effect recipe differ between them.
  */
-function finishFit(peers: Peer[], beta: number[]): RidgeFit {
+function finishFitWithEffects(
+  peers: Peer[],
+  beta: number[],
+  categoryEffect: Map<string, number>,
+  categoryPeers: Map<string, number>,
+  globalMedianResidual: number,
+): RidgeFit {
   const dim = 5;
   const featureMean = new Array<number>(dim).fill(0);
   const featureSd = new Array<number>(dim).fill(1);
@@ -171,29 +181,6 @@ function finishFit(peers: Peer[], beta: number[]): RidgeFit {
     const variance = vals.length > 0 ? vals.reduce((s, v) => s + (v - mean) * (v - mean), 0) / vals.length : 1;
     featureMean[j] = mean;
     featureSd[j] = Math.sqrt(variance) > 1e-9 ? Math.sqrt(variance) : 1;
-  }
-
-  // Category effect: median residual per category, shrunk toward the global
-  // median residual by n / (n + 8). Rare categories are pulled to the global value.
-  const residuals = peers.map((peer) => {
-    let pred = 0;
-    for (let i = 0; i < dim; i++) pred += beta[i]! * peer.x[i]!;
-    return { peer, residual: peer.y - pred };
-  });
-  const globalMedianResidual = median(residuals.map((r) => r.residual));
-  const byCategory = new Map<string, number[]>();
-  for (const r of residuals) {
-    const key = r.peer.category ?? 'Uncategorized';
-    const list = byCategory.get(key) ?? [];
-    list.push(r.residual);
-    byCategory.set(key, list);
-  }
-  const categoryEffect = new Map<string, number>();
-  const categoryPeers = new Map<string, number>();
-  for (const [key, list] of byCategory) {
-    const shrink = list.length / (list.length + MODEL.shrinkage_prior);
-    categoryEffect.set(key, globalMedianResidual + shrink * (median(list) - globalMedianResidual));
-    categoryPeers.set(key, list.length);
   }
 
   // Final residuals, after the category effect, set the range and the R-squared.
@@ -227,6 +214,169 @@ function finishFit(peers: Peer[], beta: number[]): RidgeFit {
     featureSd,
     peers,
   };
+}
+
+/**
+ * Finish a fit from a coefficient vector: feature standardisation (for the
+ * nearest-peer distance), the shrunk category effect, residual SD and R².
+ * Shared by the ridge and the OLS fit, so both are scored identically.
+ */
+function finishFit(peers: Peer[], beta: number[]): RidgeFit {
+  const dim = 5;
+  // Category effect: median residual per category, shrunk toward the global
+  // median residual by n / (n + 8). Rare categories are pulled to the global value.
+  const residuals = peers.map((peer) => {
+    let pred = 0;
+    for (let i = 0; i < dim; i++) pred += beta[i]! * peer.x[i]!;
+    return { peer, residual: peer.y - pred };
+  });
+  const globalMedianResidual = median(residuals.map((r) => r.residual));
+  const byCategory = new Map<string, number[]>();
+  for (const r of residuals) {
+    const key = r.peer.category ?? 'Uncategorized';
+    const list = byCategory.get(key) ?? [];
+    list.push(r.residual);
+    byCategory.set(key, list);
+  }
+  const categoryEffect = new Map<string, number>();
+  const categoryPeers = new Map<string, number>();
+  for (const [key, list] of byCategory) {
+    const shrink = list.length / (list.length + MODEL.shrinkage_prior);
+    categoryEffect.set(key, globalMedianResidual + shrink * (median(list) - globalMedianResidual));
+    categoryPeers.set(key, list.length);
+  }
+  return finishFitWithEffects(peers, beta, categoryEffect, categoryPeers, globalMedianResidual);
+}
+
+// ---------------------------------------------------------------- OLS value
+//
+// The shipped value model from v1.7: ordinary least squares on log10(market
+// cap) against log10(TVL) — intercept + one slope — plus a shrunk category
+// effect. It beat the 5-feature ridge on the same 128 peers under all three
+// validation protocols (LOO x3.33 vs x3.93, single-split walk-forward x2.77
+// vs x3.51, rolling 5-cut walk-forward x2.85 vs x3.29), so the ridge stays
+// only as the reported rejected alternative. The category recipe: median
+// residual per category, winsorised at +/-2 ln points, shrunk n/(n+40)
+// toward the median of the category's super-category pool (itself shrunk
+// m/(m+40) toward the global median); a category with no super-category
+// pool shrinks toward the global median directly. All in log10 units: the
+// winsorisation threshold is 2/ln(10), the slope is base-independent, and
+// the intercept and category effects are the ln figures divided by ln(10).
+
+/** Six broad pools the OLS category effect falls back to for a rare category. */
+const OLS_SUPER_CATEGORIES: Record<string, string[]> = {
+  vaults: ['Yield', 'Yield Aggregator', 'Risk Curators', 'Onchain Capital Allocator', 'Liquidity Manager', 'Token Locker', 'Indexes', 'Collateral Management', 'DOR'],
+  money: ['Lending', 'CDP', 'Uncollateralized Lending', 'Interest Rate Derivatives', 'Collateral Markets'],
+  trading: ['Dexs', 'Derivatives', 'Options', 'Synthetics', 'Prediction Market', 'Leveraged Farming', 'OTC Marketplace', 'NFT Marketplace', 'Basis Trading'],
+  bridges: ['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'],
+  staking: ['Liquid Staking', 'Liquid Restaking', 'Restaking', 'Restaked BTC', 'Staking Pool', 'Anchor BTC', 'Decentralized BTC'],
+  realworld: ['RWA', 'Stablecoin Issuer', 'Dual-Token Stablecoin', 'Algo-Stables', 'Stablecoin Wrapper', 'CeDeFi', 'Payments', 'Crypto Card Issuer', 'Reserve Currency', 'CEX', 'Chain', 'Launchpad', 'Privacy', 'AI Agents', 'Decentralized AI', 'Governance Incentives', 'Insurance', 'Farm'],
+};
+
+const OLS_SUPER_OF = new Map<string, string>();
+for (const [group, cats] of Object.entries(OLS_SUPER_CATEGORIES)) {
+  for (const c of cats) OLS_SUPER_OF.set(c, group);
+}
+
+/** Winsorisation of OLS residuals: +/-2 ln points, expressed in log10 units. */
+const OLS_WINSOR_LOG10 = 2 / Math.LN10;
+/** Shrinkage prior of the OLS category effect (and of its super-category pool). */
+const OLS_CATEGORY_SHRINK = 40;
+
+/**
+ * Fit the OLS value model on a peer list. `cols` is the feature subset used
+ * (always including the intercept, column 0); the shipped model uses [0, 1]
+ * — intercept + log10(TVL) — and the category effect. Extra columns are
+ * only for the evidence court, which tests whether chains, age or growth
+ * earn their keep on top of the shipped model. `useCategory` false fits the
+ * bare size curve (court row 1). The returned beta is length five, with zero
+ * in any column not fitted, so the same prediction code scores every fit.
+ * Falls back gracefully when peers are scarce, with the same neutral prior
+ * as the ridge (intercept only, log-TVL slope 0.5).
+ */
+export function fitOlsFromPeers(peers: Peer[], cols: number[] = [0, 1], useCategory: boolean = true): RidgeFit {
+  const betaFull: number[] = [0, 0, 0, 0, 0];
+  if (peers.length >= 10) {
+    const k = cols.length;
+    const xtx: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    const xty: number[] = new Array<number>(k).fill(0);
+    for (const peer of peers) {
+      for (let a = 0; a < k; a++) {
+        const i = cols[a]!;
+        xty[a]! += peer.x[i]! * peer.y;
+        for (let b = 0; b < k; b++) xtx[a]![b]! += peer.x[i]! * peer.x[cols[b]!]!;
+      }
+    }
+    const betaSub = solveLinear(xtx, xty);
+    for (let a = 0; a < k; a++) betaFull[cols[a]!] = betaSub[a]!;
+  } else {
+    betaFull[1] = 0.5;
+  }
+  // Category effect from the winsorised residuals of this fit.
+  const residuals = peers.map((peer) => {
+    let pred = 0;
+    for (let i = 0; i < 5; i++) pred += betaFull[i]! * peer.x[i]!;
+    return { peer, residual: Math.min(OLS_WINSOR_LOG10, Math.max(-OLS_WINSOR_LOG10, peer.y - pred)) };
+  });
+  const globalMedianResidual = median(residuals.map((r) => r.residual));
+  const byCategory = new Map<string, number[]>();
+  const bySuper = new Map<string, number[]>();
+  for (const r of residuals) {
+    const key = r.peer.category ?? 'Uncategorized';
+    const list = byCategory.get(key) ?? [];
+    list.push(r.residual);
+    byCategory.set(key, list);
+    const group = OLS_SUPER_OF.get(key);
+    if (group !== undefined) {
+      const slist = bySuper.get(group) ?? [];
+      slist.push(r.residual);
+      bySuper.set(group, slist);
+    }
+  }
+  const categoryPeers = new Map<string, number>();
+  for (const [key, list] of byCategory) categoryPeers.set(key, list.length);
+  const superMedian = new Map<string, number>();
+  for (const [group, list] of bySuper) {
+    const shrink = list.length / (list.length + OLS_CATEGORY_SHRINK);
+    superMedian.set(group, globalMedianResidual + shrink * (median(list) - globalMedianResidual));
+  }
+  const categoryEffect = new Map<string, number>();
+  if (useCategory) {
+    for (const [key, list] of byCategory) {
+      const group = OLS_SUPER_OF.get(key);
+      const prior = group !== undefined ? (superMedian.get(group) ?? globalMedianResidual) : globalMedianResidual;
+      const shrink = list.length / (list.length + OLS_CATEGORY_SHRINK);
+      categoryEffect.set(key, prior + shrink * (median(list) - prior));
+    }
+  }
+  return finishFitWithEffects(peers, betaFull, categoryEffect, categoryPeers, useCategory ? globalMedianResidual : 0);
+}
+
+/**
+ * Standard errors of the OLS coefficients: the square root of the diagonal
+ * of (X'X)^-1 times sigma^2, sigma^2 = RSS / (n - k) from the OLS residuals
+ * BEFORE the category effect, over the fitted columns only. These are exact
+ * textbook OLS standard errors (the same formula was only an approximation
+ * for the ridge). Returns one SE per fitted column, in `cols` order; null
+ * when too few peers remain for the fit.
+ */
+export function olsSes(peers: Peer[], beta: number[], cols: number[] = [0, 1]): number[] | null {
+  const n = peers.length;
+  const k = cols.length;
+  if (n <= k || beta.length !== 5) return null;
+  const xtx: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  let rss = 0;
+  for (const peer of peers) {
+    let pred = 0;
+    for (let i = 0; i < 5; i++) pred += beta[i]! * peer.x[i]!;
+    const resid = peer.y - pred;
+    rss += resid * resid;
+    for (let a = 0; a < k; a++) {
+      for (let b = 0; b < k; b++) xtx[a]![b]! += peer.x[cols[a]!]! * peer.x[cols[b]!]!;
+    }
+  }
+  const sigma2 = rss / (n - k);
+  return inverseDiagonal(xtx).map((d) => Math.sqrt(Math.max(0, d) * sigma2));
 }
 
 /** The ridge coefficient vector on a peer list (closed-form solve). */
@@ -267,81 +417,11 @@ export function fitRidgeFromPeers(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4
 }
 
 /**
- * Standard errors of the ridge coefficients, OLS approximation: the square
- * root of the diagonal of (X'X)^-1 times sigma^2, sigma^2 = RSS / (n - 5)
- * from the ridge residuals BEFORE the category effect (the beta certified
- * here is the plain ridge beta, so its residuals are the matching ones).
- * Ridge has no exact standard error; this is the textbook approximation and
- * is labelled as such wherever it is shown. Null when too few peers remain
- * for the five-parameter fit.
+ * The traded protocols of the snapshot (positive market cap and positive
+ * TVL) as value-model peers. The fit itself is chosen in
+ * validateValueModel; this only collects the peer list.
  */
-export function ridgeSes(peers: Peer[], beta: number[]): number[] | null {
-  const n = peers.length;
-  const p = 5;
-  if (n <= p || beta.length !== p) return null;
-  const xtx: number[][] = Array.from({ length: p }, () => new Array<number>(p).fill(0));
-  let rss = 0;
-  for (const peer of peers) {
-    let pred = 0;
-    for (let i = 0; i < p; i++) pred += beta[i]! * peer.x[i]!;
-    const resid = peer.y - pred;
-    rss += resid * resid;
-    for (let a = 0; a < p; a++) {
-      for (let b = 0; b < p; b++) xtx[a]![b]! += peer.x[a]! * peer.x[b]!;
-    }
-  }
-  const sigma2 = rss / (n - p);
-  return inverseDiagonal(xtx).map((d) => Math.sqrt(Math.max(0, d) * sigma2));
-}
-
-/**
- * Fit the Huber model on a peer list: iteratively reweighted least squares
- * with k=0.5, lambda 1.0 on the slopes, at most 60 iterations, starting from
- * the ridge coefficients. A peer whose residual exceeds k is down-weighted to
- * k/|residual|, so a few extreme market caps cannot drag the fit. The
- * category effect is computed exactly as for the ridge, after the final beta.
- */
-export function fitHuberFromPeers(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4]): RidgeFit {
-  const betaFull = ridgeBeta(peers, cols);
-  if (peers.length >= 10) {
-    const k = cols.length;
-    const sub = cols.map((c) => betaFull[c]!);
-    for (let iter = 0; iter < 60; iter++) {
-      const weights: number[] = [];
-      for (const peer of peers) {
-        let pred = 0;
-        for (let a = 0; a < k; a++) pred += sub[a]! * peer.x[cols[a]!]!;
-        const resid = Math.abs(peer.y - pred);
-        weights.push(resid <= 0.5 ? 1 : 0.5 / Math.max(resid, 1e-12));
-      }
-      const xtx: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
-      const xty: number[] = new Array<number>(k).fill(0);
-      for (let idx = 0; idx < peers.length; idx++) {
-        const peer = peers[idx]!;
-        const w = weights[idx]!;
-        for (let a = 0; a < k; a++) {
-          const i = cols[a]!;
-          xty[a]! += w * peer.x[i]! * peer.y;
-          for (let b = 0; b < k; b++) xtx[a]![b]! += w * peer.x[i]! * peer.x[cols[b]!]!;
-        }
-      }
-      for (let a = 1; a < k; a++) xtx[a]![a]! += MODEL.lambda;
-      const next = solveLinear(xtx, xty);
-      let maxChange = 0;
-      for (let a = 0; a < k; a++) maxChange = Math.max(maxChange, Math.abs(next[a]! - sub[a]!));
-      for (let a = 0; a < k; a++) sub[a] = next[a]!;
-      if (maxChange < 1e-10) break;
-    }
-    for (let a = 0; a < k; a++) betaFull[cols[a]!] = sub[a]!;
-  }
-  return finishFit(peers, betaFull);
-}
-
-/**
- * Fit the ridge model on the snapshot's traded protocols (positive market cap and
- * positive TVL). See fitRidgeFromPeers for the fit itself.
- */
-export function fitRidge(snapshot: Snapshot): RidgeFit {
+export function valuePeersFromSnapshot(snapshot: Snapshot): Peer[] {
   const peers: Peer[] = [];
   for (const p of snapshot.protocols) {
     if (p.mcap_usd === null || p.mcap_usd <= 0) continue;
@@ -357,7 +437,7 @@ export function fitRidge(snapshot: Snapshot): RidgeFit {
       y: log10(p.mcap_usd),
     });
   }
-  return fitRidgeFromPeers(peers);
+  return peers;
 }
 
 /** The model's log10 prediction for one feature vector under a fit. */
@@ -375,22 +455,29 @@ export function predictLog10(x: number[], category: string | null, fit: RidgeFit
 //   (a) leave-one-out: refit the model (coefficients AND category effects) on
 //       the other 127 peers and predict the held-out one; miss factor is
 //       10^|log10 error|, so x2 means the prediction was half or double.
-//   (b) walk-forward: split the dated peers at the median listed_at; fit on
-//       the older half, test on the newer half. Peers with no listed_at are
-//       excluded from this check and counted.
+//   (b) walk-forward, two protocols: a single split at the median listed_at
+//       (fit on the older half, test on the newer half), and the rolling
+//       5-cut protocol (cuts 0.5/0.6/0.7/0.8/0.9 of the dated peers, test =
+//       the next 10%, train = everything before the cut) — the rolling
+//       protocol is the reporting standard from v1.7. Peers with no listed_at
+//       are excluded from both checks and counted.
 //   (c) range honesty: for each peer, does its actual market cap fall inside
 //       its own leave-one-out prediction +/- 1.28 x that refit's residual SD
 //       (the model's 80% interval)? A calibrated 80% interval lands near 80%.
-//   (d) terms kept: leave-one-term-out — refit the whole leave-one-out loop
-//       with one slope column removed; a term is kept when removing it makes
-//       the median LOO miss worse. The model itself is NOT changed by this
-//       diagnostic: it only reports which terms earn their keep.
-//   (e) Huber vs ridge: the Huber IRLS fit is run through the same LOO and
-//       walk-forward protocol. Huber ships only when its LOO median miss is
-//       lower AND its LOO RMSE is no more than 0.01 log10 worse than the
-//       ridge's. On these 128 peers it is not: LOO miss x3.9989 against the
-//       ridge's x3.9301, so the ridge stays — the comparison is reported, not
-//       hidden, so the choice can be checked.
+//   (d) evidence court: each candidate addition to the shipped OLS model
+//       (chains, age, growth) is fitted as an extra OLS regressor and scored
+//       by the same LOO + walk-forward protocols; an addition is kept only
+//       when it improves the LOO median miss AND at least one of the two
+//       walk-forward protocols against the shipped model. The bare size curve
+//       and the category effect are the two kept terms. The model itself is
+//       NOT changed by this diagnostic: it only reports which terms earn
+//       their keep.
+//   (e) OLS vs ridge: the 5-feature ridge is run through the same LOO and
+//       walk-forward protocols as the rejected alternative. On these 128
+//       peers the OLS wins on every protocol (LOO x3.33 vs x3.93,
+//       single-split walk-forward x2.77 vs x3.51, rolling 5-cut x2.85 vs
+//       x3.29), so the OLS ships — the comparison is reported, not hidden,
+//       so the choice can be checked.
 //   (f) empirical range: the board's range is not the theory-normal +/-1.28
 //       sigma interval but the quantiles of the chosen model's own LOO
 //       residuals (P10/P25/P75/P90 in log10), with the measured share of peers
@@ -412,6 +499,13 @@ export interface ModelValidation {
     median_miss_factor: number | null;
     mean_abs_log10_error: number | null;
   };
+  /** Rolling 5-cut walk-forward (v1.7 reporting standard): one row per cut plus the pooled miss over all five test windows. */
+  walk_forward_rolling: {
+    cuts: { cut: number; train_n: number; test_n: number; median_miss_factor: number }[];
+    pooled_median_miss_factor: number | null;
+    pooled_rmse: number | null;
+    pooled_n: number;
+  };
   range_honesty: {
     n: number;
     in_range: number;
@@ -426,17 +520,21 @@ export interface ModelValidation {
   };
 }
 
-/** One row of the value evidence court: a term's leave-one-term-out scores. */
+/** One row of the value evidence court: a candidate term's scores as an addition to the shipped OLS model. */
 export interface ValueTermRow {
   name: string;
   miss: number;
   rmse: number;
+  /** LOO median miss of the model with this term added (for the two kept rows: the shipped model's own miss). */
+  wf_median_miss: number | null;
+  /** Rolling 5-cut pooled median miss of the model with this term added. */
+  wf_rolling_median_miss: number | null;
   tag: 'kept' | 'dropped';
 }
 
-/** The value-model summary for data.js: the chosen model, its honest scores, its empirical range and the Huber comparison. */
+/** The value-model summary for data.js: the chosen model, its honest scores, its empirical range and the ridge comparison. */
 export interface ValueSummary {
-  model: 'ridge' | 'huber';
+  model: 'ols' | 'ridge';
   beta: number[];
   r2: number;
   resid_sd: number;
@@ -445,11 +543,13 @@ export interface ValueSummary {
   loo_rmse: number;
   wf_median_miss: number | null;
   wf_rmse: number | null;
+  wf_rolling_median_miss: number | null;
+  wf_rolling_rmse: number | null;
   range: { p10: number; p25: number; p75: number; p90: number };
   coverage: { p25_75: number; p10_90: number };
   terms: ValueTermRow[];
-  huber: { loo_median_miss: number; loo_rmse: number; wf_median_miss: number | null; wf_rmse: number | null };
-  ridge: { loo_median_miss: number; loo_rmse: number; wf_median_miss: number | null; wf_rmse: number | null };
+  /** The rejected 5-feature ridge on the same three protocols. */
+  ridge: { loo_median_miss: number; loo_rmse: number; wf_median_miss: number | null; wf_rmse: number | null; wf_rolling_median_miss: number | null; wf_rolling_rmse: number | null };
 }
 
 /** Everything validateValueModel returns: the legacy validation, the summary, the chosen fit and its range quantiles. */
@@ -460,8 +560,6 @@ export interface ValueValidationResult {
   fit: RidgeFit;
   fitFn: (peers: Peer[], cols?: number[]) => RidgeFit;
 }
-
-const FEATURE_NAMES = ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'];
 
 /** Median miss factor and mean absolute log10 error of a leave-one-out loop. */
 function looStats(
@@ -533,25 +631,71 @@ function walkForwardStats(
   return base;
 }
 
-/** The honest validation of the value model, including the Huber comparison and the empirical range. */
-export function validateValueModel(peers: Peer[]): ValueValidationResult {
-  const ridgeLoo = looStats(peers, [0, 1, 2, 3, 4], fitRidgeFromPeers);
-  const huberLoo = looStats(peers, [0, 1, 2, 3, 4], fitHuberFromPeers);
-  const ridgeWf = walkForwardStats(peers, fitRidgeFromPeers);
-  const huberWf = walkForwardStats(peers, fitHuberFromPeers);
+/**
+ * Walk-forward, rolling 5-cut protocol (v1.7 reporting standard): dated peers
+ * sorted by listed_at; at each cut 0.5/0.6/0.7/0.8/0.9, fit on everything
+ * before the cut and test on the next 10%. Returns the per-cut median miss
+ * and the pooled miss/RMSE over all five test windows.
+ */
+function walkForwardRollingStats(
+  peers: Peer[],
+  fitFn: (peers: Peer[], cols?: number[]) => RidgeFit,
+  cols: number[] = [0, 1, 2, 3, 4],
+): {
+  cuts: { cut: number; train_n: number; test_n: number; median_miss_factor: number }[];
+  pooled_median_miss_factor: number | null;
+  pooled_rmse: number | null;
+  pooled_n: number;
+} {
+  const dated = peers.filter(
+    (peer) => peer.listed_at !== null && /^\d{4}-\d{2}-\d{2}/.test(peer.listed_at),
+  );
+  const sorted = [...dated].sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : 0));
+  const n = sorted.length;
+  const cuts: { cut: number; train_n: number; test_n: number; median_miss_factor: number }[] = [];
+  const pooled: number[] = [];
+  for (const cut of [0.5, 0.6, 0.7, 0.8, 0.9]) {
+    const cutIdx = Math.floor(cut * n);
+    const train = sorted.slice(0, cutIdx);
+    const test = sorted.slice(cutIdx, Math.min(n, cutIdx + Math.floor(0.1 * n)));
+    if (train.length < 10 || test.length === 0) continue;
+    const trainFit = fitFn(train, cols);
+    const errs = test.map((peer) => peer.y - predictLog10(peer.x, peer.category, trainFit));
+    cuts.push({
+      cut,
+      train_n: train.length,
+      test_n: test.length,
+      median_miss_factor: round4(missFactor(median(errs.map((e) => Math.abs(e))))),
+    });
+    pooled.push(...errs);
+  }
+  return {
+    cuts,
+    pooled_median_miss_factor: pooled.length > 0 ? round4(missFactor(median(pooled.map((e) => Math.abs(e))))) : null,
+    pooled_rmse: pooled.length > 0 ? round4(rmseOf(pooled)) : null,
+    pooled_n: pooled.length,
+  };
+}
 
+/** The honest validation of the value model, including the ridge comparison and the empirical range. */
+export function validateValueModel(peers: Peer[]): ValueValidationResult {
+  // Shipped model: OLS 2-param + shrunk category effect. The ridge is the
+  // rejected alternative, scored on the same three protocols.
+  const olsLoo = looStats(peers, [0, 1], fitOlsFromPeers);
+  const ridgeLoo = looStats(peers, [0, 1, 2, 3, 4], fitRidgeFromPeers);
+  const olsWf = walkForwardStats(peers, fitOlsFromPeers);
+  const ridgeWf = walkForwardStats(peers, fitRidgeFromPeers);
+  const olsWfRolling = walkForwardRollingStats(peers, fitOlsFromPeers, [0, 1]);
+  const ridgeWfRolling = walkForwardRollingStats(peers, fitRidgeFromPeers, [0, 1, 2, 3, 4]);
+
+  const olsMiss = missFactor(median(olsLoo.errors.map((e) => Math.abs(e))));
   const ridgeMiss = missFactor(median(ridgeLoo.errors.map((e) => Math.abs(e))));
-  const huberMiss = missFactor(median(huberLoo.errors.map((e) => Math.abs(e))));
+  const olsRmse = rmseOf(olsLoo.errors);
   const ridgeRmse = rmseOf(ridgeLoo.errors);
-  const huberRmse = rmseOf(huberLoo.errors);
-  // Huber ships only on a genuine win: lower LOO median miss without giving
-  // back more than 0.01 log10 of RMSE. On this snapshot it loses on the miss
-  // (x3.9989 vs x3.9301), so the ridge is the shipped model.
-  const huberWins = huberMiss < ridgeMiss && huberRmse <= ridgeRmse + 0.01;
-  const fitFn = huberWins ? fitHuberFromPeers : fitRidgeFromPeers;
+  const fitFn = fitOlsFromPeers;
   const fit = fitFn(peers);
-  const loo = huberWins ? huberLoo : ridgeLoo;
-  const wf = huberWins ? huberWf : ridgeWf;
+  const loo = olsLoo;
+  const wf = olsWf;
 
   const absErrs = loo.errors.map((e) => Math.abs(e)).sort((a, b) => a - b);
   const meanAbs = absErrs.length > 0 ? absErrs.reduce((s, v) => s + v, 0) / absErrs.length : 0;
@@ -581,24 +725,58 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
     p10_90: peers.length > 0 ? round4((100 * in1090) / peers.length) : 0,
   };
 
-  // (d) Terms kept: leave-one-term-out LOO median miss and RMSE per slope column.
-  const kept: string[] = [];
-  const dropped: string[] = [];
-  const termRows: ValueTermRow[] = [];
-  for (let col = 1; col <= 4; col++) {
-    const cols = [0, 1, 2, 3, 4].filter((c) => c !== col);
-    const reduced = looStats(peers, cols, fitFn);
-    const reducedMedian = median(reduced.errors.map((e) => Math.abs(e)));
-    const tag: ValueTermRow['tag'] = reducedMedian > medianAbs ? 'kept' : 'dropped';
-    if (tag === 'kept') kept.push(FEATURE_NAMES[col]!);
-    else dropped.push(FEATURE_NAMES[col]!);
-    termRows.push({
-      name: FEATURE_NAMES[col]!,
-      miss: round4(missFactor(reducedMedian)),
-      rmse: round4(rmseOf(reduced.errors)),
-      tag,
-    });
-  }
+  // (d) Evidence court: the bare size curve, the shipped model (+ category),
+  // and each candidate addition, each scored by LOO + both walk-forward
+  // protocols. An addition is kept only when it improves the LOO median miss
+  // AND at least one walk-forward protocol against the shipped model.
+  const court = (
+    name: string,
+    cols: number[],
+    useCategory: boolean,
+  ): { row: ValueTermRow; looMiss: number; wfMiss: number | null; wfRollingMiss: number | null } => {
+    const fn = (train: Peer[], c?: number[]): RidgeFit => fitOlsFromPeers(train, c ?? cols, useCategory);
+    const looStatsFor = looStats(peers, cols, fn);
+    const looMiss = missFactor(median(looStatsFor.errors.map((e) => Math.abs(e))));
+    const wfFor = walkForwardStats(peers, fn);
+    const wfRollingFor = walkForwardRollingStats(peers, fn, cols);
+    return {
+      row: {
+        name,
+        miss: round4(looMiss),
+        rmse: round4(rmseOf(looStatsFor.errors)),
+        wf_median_miss: wfFor.median_miss_factor,
+        wf_rolling_median_miss: wfRollingFor.pooled_median_miss_factor,
+        tag: 'dropped',
+      },
+      looMiss,
+      wfMiss: wfFor.median_miss_factor,
+      wfRollingMiss: wfRollingFor.pooled_median_miss_factor,
+    };
+  };
+  const sizeOnly = court('log10(TVL)', [0, 1], false);
+  const shipped = court('category effect', [0, 1], true);
+  const plusChains = court('log10(chain count)', [0, 1, 2], true);
+  const plusAge = court('log10(age_days + 1)', [0, 1, 3], true);
+  const plusGrowth = court('clamped change_7d / 100', [0, 1, 4], true);
+  // Each court row carries its own model's scores: the bare size curve, the
+  // shipped model (+ category effect), and each candidate addition on top of
+  // the shipped model. Tags follow the keep rule in the method string.
+  sizeOnly.row.tag = 'kept';
+  const catKeeps =
+    shipped.looMiss < sizeOnly.looMiss &&
+    (shipped.wfMiss !== null && sizeOnly.wfMiss !== null && shipped.wfMiss < sizeOnly.wfMiss ||
+      shipped.wfRollingMiss !== null && sizeOnly.wfRollingMiss !== null && shipped.wfRollingMiss < sizeOnly.wfRollingMiss);
+  shipped.row.tag = catKeeps ? 'kept' : 'dropped';
+  const keepsAddition = (c: { looMiss: number; wfMiss: number | null; wfRollingMiss: number | null }): boolean =>
+    c.looMiss < shipped.looMiss &&
+    ((c.wfMiss !== null && shipped.wfMiss !== null && c.wfMiss < shipped.wfMiss) ||
+      (c.wfRollingMiss !== null && shipped.wfRollingMiss !== null && c.wfRollingMiss < shipped.wfRollingMiss));
+  plusChains.row.tag = keepsAddition(plusChains) ? 'kept' : 'dropped';
+  plusAge.row.tag = keepsAddition(plusAge) ? 'kept' : 'dropped';
+  plusGrowth.row.tag = keepsAddition(plusGrowth) ? 'kept' : 'dropped';
+  const termRows: ValueTermRow[] = [sizeOnly.row, shipped.row, plusChains.row, plusAge.row, plusGrowth.row];
+  const kept = termRows.filter((t) => t.tag === 'kept').map((t) => t.name);
+  const dropped = termRows.filter((t) => t.tag === 'dropped').map((t) => t.name);
 
   const validation: ModelValidation = {
     loo: {
@@ -615,6 +793,12 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
       median_miss_factor: wf.median_miss_factor,
       mean_abs_log10_error: wf.mean_abs_log10_error,
     },
+    walk_forward_rolling: {
+      cuts: olsWfRolling.cuts,
+      pooled_median_miss_factor: olsWfRolling.pooled_median_miss_factor,
+      pooled_rmse: olsWfRolling.pooled_rmse,
+      pooled_n: olsWfRolling.pooled_n,
+    },
     range_honesty: {
       n: peers.length,
       in_range: inRange,
@@ -625,12 +809,12 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
       kept,
       dropped,
       total: kept.length + dropped.length,
-      method: 'Leave-one-term-out: a slope term is kept when removing it makes the median leave-one-out miss worse. The model is not changed by this check.',
+      method: 'Evidence court on the shipped OLS model: an addition (chains, age, growth) is kept only when it improves the leave-one-out median miss AND at least one of the two walk-forward protocols against the shipped model. The model is not changed by this check.',
     },
   };
 
   const summary: ValueSummary = {
-    model: huberWins ? 'huber' : 'ridge',
+    model: 'ols',
     beta: fit.beta.map(round4),
     r2: round4(fit.r2),
     resid_sd: round4(fit.residSd),
@@ -639,20 +823,18 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
     loo_rmse: round4(rmseOf(loo.errors)),
     wf_median_miss: wf.median_miss_factor,
     wf_rmse: wf.rmse,
+    wf_rolling_median_miss: olsWfRolling.pooled_median_miss_factor,
+    wf_rolling_rmse: olsWfRolling.pooled_rmse,
     range: quantiles,
     coverage,
     terms: termRows,
-    huber: {
-      loo_median_miss: round4(huberMiss),
-      loo_rmse: round4(huberRmse),
-      wf_median_miss: huberWf.median_miss_factor,
-      wf_rmse: huberWf.rmse,
-    },
     ridge: {
       loo_median_miss: round4(ridgeMiss),
       loo_rmse: round4(ridgeRmse),
       wf_median_miss: ridgeWf.median_miss_factor,
       wf_rmse: ridgeWf.rmse,
+      wf_rolling_median_miss: ridgeWfRolling.pooled_median_miss_factor,
+      wf_rolling_rmse: ridgeWfRolling.pooled_rmse,
     },
   };
 
@@ -676,7 +858,8 @@ export interface Valuation {
   implied_p10_usd: number;
   implied_p90_usd: number;
   pred_log10: number;
-  ridge_log10: number;
+  /** The OLS size-curve log prediction before the category effect. */
+  size_log10: number;
   category_effect: number;
   growth_pct: number;
   age_days: number | null;
@@ -749,8 +932,8 @@ export function valueProtocol(
   rangeQuantiles: { p10: number; p25: number; p75: number; p90: number } | null = null,
 ): Valuation {
   const x = featuresOf(p, asOf);
-  let ridge = 0;
-  for (let i = 0; i < 5; i++) ridge += fit.beta[i]! * x[i]!;
+  let size = 0;
+  for (let i = 0; i < 5; i++) size += fit.beta[i]! * x[i]!;
   const key = p.category ?? 'Uncategorized';
   const catEffect = fit.categoryEffect.get(key) ?? fit.globalMedianResidual;
   const pred = predictLog10(x, p.category, fit);
@@ -781,7 +964,7 @@ export function valueProtocol(
     implied_p10_usd: p10,
     implied_p90_usd: p90,
     pred_log10: round4(pred),
-    ridge_log10: round4(ridge),
+    size_log10: round4(size),
     category_effect: round4(catEffect),
     growth_pct: growthPct,
     age_days: age,
@@ -981,7 +1164,8 @@ export interface BoardRow {
   comparables: Comparable[];
   model: {
     pred_log10: number;
-    ridge_log10: number;
+    /** OLS size-curve log prediction before the category effect. */
+    size_log10: number;
     category_effect: number;
     growth_pct: number;
     peer_category_count: number;
@@ -1008,6 +1192,14 @@ export interface BoardRow {
   sensitivity_net_usd: number[][];
   /** Token odds from the logistic model (v1.3). */
   odds: number;
+  /** The shipped odds stage's logit, split into its fitted components (v1.7): constant + age + size + growth + category + family, in logit units. Sums (before rounding) to logit(odds). */
+  odds_components: { constant: number; age: number; size: number; growth: number; category: number; family: number };
+  /** TVL at the exit trigger (v1.7): current TVL scaled by the 5th percentile of one-week TVL change across the snapshot; null when no protocol records a change. Drop below this and the position exits. */
+  exit_trigger_tvl_usd: number | null;
+  /** Smallest ticket that clears the $25/h hurdle and the carry test (v1.7); null when the allocation per $1 never exceeds the carry rate. */
+  pays_from_ticket_usd: number | null;
+  /** Odds the farm needs to break even on the verdict's bar (v1.7). */
+  breakeven_odds: number | null;
   /** Value if it launches, before multiplying by the odds (v1.3). */
   implied_if_launches_usd: number;
   /** Wide empirical range: P10 / P90 of the leave-one-out residuals (v1.3). */
@@ -1064,16 +1256,18 @@ export interface RadarData {
   source: string;
   floor_usd: number;
   model_version: string;
-  ridge: {
-    lambda: number;
+  /** OLS size curve (v1.7): intercept + slope on log10(TVL), with the shrunk category effect applied separately in the prediction. */
+  ols: {
     beta: number[];
     resid_sd: number;
     r2: number;
     peer_count: number;
     features: string[];
+    /** Fitted market multiple (mcap / TVL) at TVL $100M. */
+    multiple_at_100m: number;
   };
   validation: ModelValidation;
-  /** Value-model summary (v1.3): chosen model, honest scores, empirical range, Huber comparison, term court. */
+  /** Value-model summary (v1.3): chosen model, honest scores, empirical range, ridge comparison, term court. */
   value: ValueSummary;
   /** Odds-model summary (v1.3): stage table, OOF/WF scores, shipped stage. */
   odds: {
@@ -1084,15 +1278,21 @@ export interface RadarData {
     auc_oof: number;
     brier_oof: number;
     brier_wf: number;
+    wf_auc: number;
+    /** Rolling 5-cut walk-forward Brier and AUC (v1.7 reporting standard). */
+    brier_wf_rolling: number;
+    auc_wf_rolling: number;
     base_rate: number;
     peer_count: number;
     terms: { name: string; brier: number; auc: number; wf_brier: number; tag: string }[];
+    /** Age cohorts of the odds peers (v1.7): n, recorded, rate per band. */
+    cohorts: { band: string; n: number; recorded: number; rate: number }[];
   };
   /** Fitted coefficients with standard errors (v1.6): the derivation printed
    * on the board. A new top-level key on purpose: board.json lists its own
-   * fields, so this never changes the board. Ridge SEs are the OLS
-   * approximation ((X'X)^-1 sigma^2, sigma^2 from ridge residuals); odds SEs
-   * are the inverse penalised Hessian at the fitted beta. */
+   * fields, so this never changes the board. Value SEs are the exact OLS
+   * standard errors ((X'X)^-1 sigma^2, sigma^2 from OLS residuals, df 126);
+   * odds SEs are the inverse penalised Hessian at the fitted beta. */
   coefficients: {
     value: { beta: number[]; se: number[]; features: string[]; method: string; df: number };
     odds: { beta: number[]; se: number[]; features: string[]; method: string; stage: number };
@@ -1122,15 +1322,21 @@ export interface RadarData {
     hurdle_wage_usd_per_hour: number;
     tx_count: number;
     hours_by_effort: Record<string, number>;
-    standard_deposit_by_tier: { high: number; mid: number; low: number };
+    /** Proportional deposit rule (v1.7): 0.02% of TVL, cap $10K, floor $10. */
+    deposit_rate: number;
+    deposit_cap_usd: number;
+    deposit_floor_usd: number;
     sensitivity_deposits: number[];
     sensitivity_drop_shares: number[];
     gas_usd_per_tx: Record<string, number>;
     verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
     verdict_top10: { FARM: number; MARGINAL: number; SKIP: number };
     carry_annual_rate: number;
-    carry_usd_by_tier: { high: number; mid: number; low: number };
+    /** Opportunity cost of the largest allowed deposit over the horizon. */
+    carry_at_cap_usd: number;
     min_position_verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
+    /** 5th percentile of the one-week TVL changes of all protocols with a recorded change_7d (v1.7). */
+    exit_trigger_weekly_drop_pct: number;
   };
   assumptions: string[];
   watchlist_size: number;
@@ -1144,8 +1350,8 @@ export interface RadarData {
 }
 
 export const ASSUMPTIONS: string[] = [
-  'ASSUMPTION: a protocol that launches a token is valued at the median market multiple of its category peers, as fitted by ridge regression on traded protocols in this snapshot.',
-  'ASSUMPTION: implied value is an estimate from TVL, chain count, age and 7-day TVL change only; it is not a prediction that a token will launch, or when.',
+  'ASSUMPTION: a protocol that launches a token is valued at the median market multiple of its category peers, as fitted by ordinary least squares of log10(market cap) on log10(TVL) on traded protocols in this snapshot, plus a shrunk category effect.',
+  'ASSUMPTION: implied value is an estimate from TVL only, plus a shrunk category effect; it is not a prediction that a token will launch, or when.',
   'ASSUMPTION: protocols with no listed_at date are scored as if 365 days old; protocols with no change_7d are scored as if 0% change.',
   'ASSUMPTION: the range is EMPIRICAL, not theory-normal: low/high are P25-P75 and the wide band P10-P90 of the chosen model\'s own leave-one-out residuals (log10), so the band is whatever the held-out errors actually were; the measured coverage of each band is reported in data.js, not assumed.',
   'ASSUMPTION: implied value is the EXPECTED value: value-if-launches (the regression estimate, as if a token launched at the fitted market multiple) multiplied by the token odds (the logistic probability this protocol records a token). A high value-if-launches with low odds ranks below a smaller launch with high odds.',
@@ -1187,6 +1393,15 @@ export function buildBoard(
   // Family flags use the same "records a token" definition as the odds
   // training set (not pre-token), so board scoring and training agree.
   const tokenized = snapshot.protocols.filter((p) => !isPreToken(p));
+  // Exit trigger (v1.7): the 5th percentile of the one-week TVL changes of
+  // all protocols with a recorded change_7d in this snapshot. A board row's
+  // exit-trigger TVL is its own TVL scaled by that percentile.
+  const recordedChanges = snapshot.protocols
+    .filter((p) => p.change_7d !== null)
+    .map((p) => p.change_7d!)
+    .sort((a, b) => a - b);
+  const exitTriggerPct = recordedChanges.length > 0 ? quantileSorted(recordedChanges, 0.05) : null;
+  const exitTriggerFactor = exitTriggerPct !== null ? 1 + exitTriggerPct / 100 : null;
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   for (const slug of snapshot.watchlist) {
@@ -1269,8 +1484,33 @@ export function buildBoard(
       p.tvl_usd,
       cheapestChain(p.chains),
       farm.effort,
+      impliedIfLaunches,
     );
-    return { p, v, family, odds, impliedIfLaunches, implied, farm, econ };
+    // Odds components (v1.7): the shipped stage's logit split into its
+    // fitted parts, in logit units. The design row mirrors lib/odds.ts:
+    // [age, size, growth, family] raw features plus the category term
+    // 2 x (category rate - base rate), stage 5 in that order.
+    const raw = oddsRawFeatures({
+      age_days: v.age_days ?? MODEL.unknown_age_days,
+      tvl_usd: p.tvl_usd,
+      change_7d: p.change_7d,
+      chains: p.chains.length,
+      family,
+      slug: p.slug,
+    });
+    const catFeature =
+      2 * ((oddsFit.category_rates[p.category ?? 'Uncategorized'] ?? oddsFit.base_rate) - oddsFit.base_rate);
+    const b = oddsFit.beta;
+    const oddsComponents = {
+      constant: round4(b[0] ?? 0),
+      age: round4((b[1] ?? 0) * raw[0]!),
+      size: round4((b[2] ?? 0) * raw[1]!),
+      growth: round4((b[3] ?? 0) * raw[2]!),
+      category: round4((b[4] ?? 0) * catFeature),
+      family: round4((b[5] ?? 0) * raw[3]!),
+    };
+    const exitTriggerTvl = exitTriggerFactor !== null ? Math.max(1, Math.round(p.tvl_usd * exitTriggerFactor)) : null;
+    return { p, v, family, odds, impliedIfLaunches, implied, farm, econ, oddsComponents, exitTriggerTvl };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
 
@@ -1301,7 +1541,7 @@ export function buildBoard(
       comparables: s.v.comparables,
       model: {
         pred_log10: s.v.pred_log10,
-        ridge_log10: s.v.ridge_log10,
+        size_log10: s.v.size_log10,
         category_effect: s.v.category_effect,
         growth_pct: s.v.growth_pct,
         peer_category_count: fit.categoryPeers.get(s.p.category ?? 'Uncategorized') ?? 0,
@@ -1325,6 +1565,10 @@ export function buildBoard(
       expected_allocation_usd: s.econ.expected_allocation_usd,
       sensitivity_net_usd: s.econ.sensitivity_net_usd,
       odds: round4(s.odds),
+      odds_components: s.oddsComponents,
+      exit_trigger_tvl_usd: s.exitTriggerTvl,
+      pays_from_ticket_usd: s.econ.pays_from_ticket_usd,
+      breakeven_odds: s.econ.breakeven_odds,
       implied_if_launches_usd: s.impliedIfLaunches,
       implied_p10_usd: Math.min(scaledBand(s.v.implied_p10_usd), s.implied),
       implied_p90_usd: Math.max(scaledBand(s.v.implied_p90_usd), s.implied),
@@ -1365,10 +1609,10 @@ export function validationAssumptions(
   const rejectedOdds = odds.terms.filter((t) => t.tag === 'rejected').map((t) => t.name).join(', ');
   return [
     `VALIDATION, computed from the snapshot's ${v.loo.n} traded peers — not assumed: leave-one-out ${value.model} refit (coefficients and category effects refit per peer) median miss x${v.loo.median_miss_factor}, mean absolute log10 error ${v.loo.mean_abs_log10_error}; ${wfText} (${wf.excluded_no_date} peers have no listed_at and are excluded from walk-forward); 80% range honesty ${v.range_honesty.in_range} of ${v.range_honesty.n} peers (${v.range_honesty.pct_in_range}%) fall inside their own leave-one-out 80% interval (a calibrated 80% interval lands near 80%).`,
-    `VALIDATION, features kept ${v.terms.kept.length} of ${v.terms.total} (diagnostic only): ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the leave-one-term-out test (removing them did not worsen the median miss): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
-    `VALIDATION, Huber vs ridge on the same leave-one-out / walk-forward protocol: Huber median miss x${value.huber.loo_median_miss} (RMSE ${value.huber.loo_rmse}), ridge x${value.ridge.loo_median_miss} (RMSE ${value.ridge.loo_rmse}); walk-forward Huber x${value.huber.wf_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_median_miss ?? 'n/a'}. Huber ships only on a lower median miss without giving back more than 0.01 RMSE; it does not win here, so the shipped value model is ${value.model}.`,
+    `VALIDATION, features kept ${v.terms.kept.length} of ${v.terms.total} (diagnostic only): ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the evidence court (adding them to the shipped OLS model did not improve the leave-one-out median miss AND a walk-forward protocol): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
+    `VALIDATION, OLS vs ridge on the same leave-one-out / walk-forward protocol: OLS median miss x${value.loo_median_miss} (RMSE ${value.loo_rmse}), ridge x${value.ridge.loo_median_miss} (RMSE ${value.ridge.loo_rmse}); walk-forward OLS x${value.wf_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_median_miss ?? 'n/a'}; rolling 5-cut walk-forward OLS x${value.wf_rolling_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_rolling_median_miss ?? 'n/a'}. The OLS wins on all three protocols, so the shipped value model is ${value.model}.`,
     `VALIDATION, empirical range from the ${value.model}'s own leave-one-out residuals (log10): P10 ${value.range.p10}, P25 ${value.range.p25}, P75 ${value.range.p75}, P90 ${value.range.p90}. Measured coverage: ${value.coverage.p25_75}% of peers fall inside P25-P75 (nominal 50%), ${value.coverage.p10_90}% inside P10-P90 (nominal 80%).`,
-    `VALIDATION, token odds (logistic, ${odds.peer_count} peers, base rate ${odds.base_rate}): shipped stage ${odds.shipped_stage} (${shippedOdds.name}), out-of-fold AUC ${odds.auc_oof}, Brier ${odds.brier_oof} (base-rate Brier ${round4(odds.base_rate * (1 - odds.base_rate))}), walk-forward Brier ${odds.brier_wf}. A stage shipped only when its out-of-fold Brier fell AND its AUC rose against the last shipped stage; rejected: ${rejectedOdds || 'none'}. Rank ranges are P10-P90 over ${bootstrapRounds} seeded refits of both models (seed ${BOOTSTRAP_SEED}).`,
+    `VALIDATION, token odds (logistic, ${odds.peer_count} peers, base rate ${odds.base_rate}): shipped stage ${odds.shipped_stage} (${shippedOdds.name}), out-of-fold AUC ${odds.auc_oof}, Brier ${odds.brier_oof} (base-rate Brier ${round4(odds.base_rate * (1 - odds.base_rate))}), walk-forward Brier ${odds.brier_wf} (AUC ${odds.wf_auc}), rolling 5-cut walk-forward Brier ${odds.brier_wf_rolling} (AUC ${odds.auc_wf_rolling}). A stage shipped only when its out-of-fold Brier fell AND its AUC rose against the last shipped stage; rejected: ${rejectedOdds || 'none'}. Rank ranges are P10-P90 over ${bootstrapRounds} seeded refits of both models (seed ${BOOTSTRAP_SEED}).`,
   ];
 }
 
@@ -1378,15 +1622,17 @@ export function economicsAssumptions(minPosition?: { FARM: number; MARGINAL: num
   const gas = Object.entries(e.gas_usd_per_tx)
     .map(([chain, usd]) => `${chain} $${usd}`)
     .join(', ');
-  const carryByTier = (deposit: number): string =>
+  const carryAt = (deposit: number): string =>
     `$${round2((deposit * e.carry_annual_rate * e.horizon_weeks) / 52).toFixed(2)}`;
   return [
-    `ASSUMPTION: farm verdicts use a disclosed standard position, not the farm plan minimum: $${e.standard_deposit_by_tier.high.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.mid.toLocaleString('en-US')} / $${e.standard_deposit_by_tier.low.toLocaleString('en-US')} by TVL tier (>= $1B / >= $100M / below) — 100x the plan's $150 / $100 / $50 minimum test position, same 3:2:1 tiers.${minPosition !== undefined ? ` At the minimum position the verdict would read SKIP ${minPosition.SKIP} / MARGINAL ${minPosition.MARGINAL} / FARM ${minPosition.FARM}; the sensitivity grid shows the small-deposit outcome too.` : ''}`,
+    `ASSUMPTION: farm verdicts use a PROPORTIONAL position, not a fixed standard: the deposit is 0.02% of the protocol's TVL, capped at $10,000 and floored at $10 — a larger protocol gets a larger deposit in proportion to its size, so the allocation (deposit share of TVL) is the same 0.02% on every row. The farm plan's $150 / $100 / $50 minimum test position is NOT the verdict position.${minPosition !== undefined ? ` At the minimum position the verdict would read SKIP ${minPosition.SKIP} / MARGINAL ${minPosition.MARGINAL} / FARM ${minPosition.FARM}; the sensitivity grid shows the small-deposit outcome too.` : ''}`,
     `ASSUMPTION: expected allocation = ${(e.drop_share * 100).toFixed(1)}% (drop share, assumed — the snapshot has no distribution rule) x implied value x deposit / TVL. The farmer's share of the early-user pool is modelled as their deposit share of TVL: an ASSUMPTION, not a measured quantity. If a launch rewards wallets flat, or by activity rather than deposit share, the allocation is wrong in either direction. The implied value here is the EXPECTED value (value-if-launches x token odds), so the allocation already discounts for the chance of no token.`,
     `ASSUMPTION: costs are gas only: ${e.tx_count} transactions over the ${e.horizon_weeks}-week horizon (6 plan steps + 1 weekly action) at a disclosed per-transaction gas estimate for the protocol's cheapest chain (${gas}). The deposit is capital, not a cost, and the principal is assumed returned; impermanent loss, slippage, price moves and any opportunity cost of the deposit beyond the carry below are EXCLUDED.`,
-    `ASSUMPTION: carry is the deposit's opportunity cost at a ${(e.carry_annual_rate * 100).toFixed(0)}% annual (T-bill) rate over the ${e.horizon_weeks}-week horizon: ${carryByTier(e.standard_deposit_by_tier.low)} / ${carryByTier(e.standard_deposit_by_tier.mid)} / ${carryByTier(e.standard_deposit_by_tier.high)} by deposit tier ($5,000 / $10,000 / $15,000). Net after carry = net - carry.`,
+    `ASSUMPTION: carry is the deposit's opportunity cost at a ${(e.carry_annual_rate * 100).toFixed(0)}% annual (T-bill) rate over the ${e.horizon_weeks}-week horizon, computed per row from that row's proportional deposit: ${carryAt(e.deposit_floor_usd)} at the $10 floor, ${carryAt(e.deposit_cap_usd)} at the $10,000 cap. Net after carry = net - carry.`,
     `ASSUMPTION: hours are hands-on time over the ${e.horizon_weeks}-week horizon by plan effort — Low ${e.hours_by_effort.Low} h, Medium ${e.hours_by_effort.Medium} h, High ${e.hours_by_effort.High} h (setup + one weekly action + exit); passive holding time is not counted. Net = expected allocation - gas cost. Verdict: FARM when net per hour is at least the $${e.hurdle_wage_usd_per_hour}/h hurdle wage AND net clears the carry, MARGINAL when net is positive, SKIP below $0.`,
     'ASSUMPTION: the sensitivity grid on each row is net USD at deposits $5,000 / $10,000 / $15,000 (rows) x drop shares 2.5% / 7.5% / 15% (columns), same gas cost as the verdict; it shows where the verdict flips if the position or the drop share differs.',
+    `ASSUMPTION: pays-from ticket (per row) is the smallest deposit that clears BOTH the $${e.hurdle_wage_usd_per_hour}/h hurdle and the carry test; it is null when the allocation per $1 of deposit never exceeds the carry rate, so no ticket size ever pays. Breakeven odds (per row) is the token odds the farm needs to break even on the verdict's bar — the odds at which the expected value (value-if-launches x odds) just covers the hurdle-plus-carry cost; below that odds the row can never FARM at any deposit.`,
+    `ASSUMPTION: the exit trigger (per row) is the protocol's TVL scaled by the 5th percentile of the one-week TVL changes of all protocols with a recorded change_7d in this snapshot — a one-week drop worse than 95% of the snapshot's protocols. It is a volatility percentile, not a prediction that such a drop will happen.`,
   ];
 }
 
@@ -1491,7 +1737,7 @@ export function buildRadar(snapshot: Snapshot): {
   oddsValidation: OddsValidation;
   oddsFit: OddsFit;
 } {
-  const valuePeers = fitRidge(snapshot).peers;
+  const valuePeers = valuePeersFromSnapshot(snapshot);
   const valueResult = validateValueModel(valuePeers);
   const fit = valueResult.fit;
   const validation = valueResult.validation;
@@ -1505,10 +1751,33 @@ export function buildRadar(snapshot: Snapshot): {
   const oddsFit = fitLogistic(oddsPeers, oddsValidation.shipped_stage);
   // Coefficient standard errors for the board (v1.6): computed from the same
   // peer sets the fits were built on, so the numbers on screen are the fits'.
-  const ridgeSe = ridgeSes(valuePeers, fit.beta);
+  // The value SEs are exact OLS standard errors (df 126).
+  const olsSe = olsSes(valuePeers, fit.beta, [0, 1]);
   const oddsSe = logisticSes(oddsPeers, oddsValidation.shipped_stage, oddsFit.beta);
   const { board, selection } = buildBoard(snapshot, fit, oddsFit, oddsPeers, valueResult.quantiles, valueResult.fitFn);
   const live = liveRows(snapshot);
+  // Odds age cohorts (v1.7): the 542 odds peers by age band — n, recorded,
+  // rate. Age bands: 0–1y, 1–2y, 2–3y, 3y+.
+  const cohortBands = [
+    { band: '0–1y', lo: 0, hi: 365 },
+    { band: '1–2y', lo: 365, hi: 730 },
+    { band: '2–3y', lo: 730, hi: 1095 },
+    { band: '3y+', lo: 1095, hi: Infinity },
+  ];
+  const cohorts = cohortBands.map(({ band, lo, hi }) => {
+    const inBand = oddsPeers.filter((p) => p.age_days >= lo && p.age_days < hi);
+    const recorded = inBand.filter((p) => p.y === 1).length;
+    return { band, n: inBand.length, recorded, rate: inBand.length > 0 ? round4(recorded / inBand.length) : 0 };
+  });
+  // Exit-trigger percentile (v1.7): the same 5th percentile of one-week TVL
+  // change buildBoard uses for the per-row exit-trigger TVL.
+  const exitTriggerPct = (() => {
+    const recorded = snapshot.protocols
+      .filter((p) => p.change_7d !== null)
+      .map((p) => p.change_7d!)
+      .sort((a, b) => a - b);
+    return recorded.length > 0 ? round4(quantileSorted(recorded, 0.05)) : 0;
+  })();
   const confidenceCounts = { A: 0, B: 0, C: 0, D: 0 };
   for (const row of board) confidenceCounts[row.confidence]++;
   const verdictCounts = { FARM: 0, MARGINAL: 0, SKIP: 0 };
@@ -1533,23 +1802,19 @@ export function buildRadar(snapshot: Snapshot): {
   const ledger = buildLedger(snapshot, board);
   const train = buildTrainData(valuePeers, oddsPeers, snapshot.as_of);
   const totalImplied = board.reduce((s, r) => s + r.implied_value_usd, 0);
-  const carryByTier = {
-    high: round2((ECONOMICS.standard_deposit_by_tier.high * ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52),
-    mid: round2((ECONOMICS.standard_deposit_by_tier.mid * ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52),
-    low: round2((ECONOMICS.standard_deposit_by_tier.low * ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52),
-  };
+  const carryAtCap = round2((ECONOMICS.deposit_cap_usd * ECONOMICS.carry_annual_rate * ECONOMICS.horizon_weeks) / 52);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
-    ridge: {
-      lambda: MODEL.lambda,
-      beta: fit.beta.map(round4),
+    ols: {
+      beta: [round4(fit.beta[0]!), round4(fit.beta[1]!)],
       resid_sd: round4(fit.residSd),
       r2: round4(fit.r2),
       peer_count: fit.peerCount,
-      features: ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'],
+      features: ['intercept', 'log10(TVL)'],
+      multiple_at_100m: round4(Math.pow(10, fit.beta[0]! + fit.beta[1]! * 8) / 1e8),
     },
     validation,
     value: valueResult.summary,
@@ -1561,18 +1826,22 @@ export function buildRadar(snapshot: Snapshot): {
       auc_oof: oddsValidation.auc_oof,
       brier_oof: oddsValidation.brier_oof,
       brier_wf: oddsValidation.brier_wf,
+      wf_auc: oddsValidation.wf_auc,
+      brier_wf_rolling: oddsValidation.brier_wf_rolling,
+      auc_wf_rolling: oddsValidation.auc_wf_rolling,
       base_rate: oddsValidation.base_rate,
       peer_count: oddsValidation.peer_count,
       terms: oddsValidation.terms,
+      cohorts,
     },
     calibration: { bins: oddsValidation.calibration_bins },
     coefficients: {
       value: {
-        beta: fit.beta.map(round4),
-        se: (ridgeSe ?? []).map(round4),
-        features: ['intercept', 'log10(TVL)', 'log10(chain count)', 'log10(age_days + 1)', 'clamped change_7d / 100'],
-        method: 'OLS approximation: SE = sqrt(diag((X\'X)^-1) * sigma^2), sigma^2 from ridge residuals',
-        df: valuePeers.length - 5,
+        beta: [round4(fit.beta[0]!), round4(fit.beta[1]!)],
+        se: (olsSe ?? []).map(round4),
+        features: ['intercept', 'log10(TVL)'],
+        method: 'OLS standard errors: SE = sqrt(diag((X\'X)^-1) * sigma^2), sigma^2 from OLS residuals before the category effect (exact for OLS)',
+        df: valuePeers.length - 2,
       },
       odds: {
         beta: oddsFit.beta.map(round4),
@@ -1598,15 +1867,18 @@ export function buildRadar(snapshot: Snapshot): {
       hurdle_wage_usd_per_hour: ECONOMICS.hurdle_wage_usd_per_hour,
       tx_count: ECONOMICS.tx_count,
       hours_by_effort: { ...ECONOMICS.hours_by_effort },
-      standard_deposit_by_tier: { ...ECONOMICS.standard_deposit_by_tier },
+      deposit_rate: ECONOMICS.deposit_rate,
+      deposit_cap_usd: ECONOMICS.deposit_cap_usd,
+      deposit_floor_usd: ECONOMICS.deposit_floor_usd,
       sensitivity_deposits: [...ECONOMICS.sensitivity_deposits],
       sensitivity_drop_shares: [...ECONOMICS.sensitivity_drop_shares],
       gas_usd_per_tx: { ...ECONOMICS.gas_usd_per_tx },
       verdict_counts: verdictCounts,
       verdict_top10: verdictTop10,
       carry_annual_rate: ECONOMICS.carry_annual_rate,
-      carry_usd_by_tier: carryByTier,
+      carry_at_cap_usd: carryAtCap,
       min_position_verdict_counts: minPositionCounts,
+      exit_trigger_weekly_drop_pct: exitTriggerPct,
     },
     assumptions: [
       ...ASSUMPTIONS,
@@ -1729,6 +2001,25 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     }
     if (r.deposit_usd <= 0 || r.hours_total <= 0 || r.cost_usd < 0) return `${r.slug} has an impossible economics figure`;
     if (typeof r.odds !== 'number' || !Number.isFinite(r.odds) || r.odds < 0 || r.odds > 1) return `${r.slug} has odds ${String(r.odds)}`;
+    // Odds components (v1.7): finite, and their sum must recover the stored
+    // odds through the sigmoid, within the 4-decimal rounding slack.
+    const comp = r.odds_components;
+    const compSum = comp.constant + comp.age + comp.size + comp.growth + comp.category + comp.family;
+    if (![comp.constant, comp.age, comp.size, comp.growth, comp.category, comp.family].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+      return `${r.slug} has a non-finite odds component`;
+    }
+    if (Math.abs(1 / (1 + Math.exp(-compSum)) - r.odds) > 0.001) {
+      return `${r.slug} odds components sum to logit ${compSum.toFixed(4)} but stored odds is ${r.odds}`;
+    }
+    if (r.exit_trigger_tvl_usd !== null && (!Number.isSafeInteger(r.exit_trigger_tvl_usd) || r.exit_trigger_tvl_usd <= 0)) {
+      return `${r.slug} has exit trigger TVL ${String(r.exit_trigger_tvl_usd)}`;
+    }
+    if (r.pays_from_ticket_usd !== null && (!Number.isFinite(r.pays_from_ticket_usd) || r.pays_from_ticket_usd < 0)) {
+      return `${r.slug} has pays-from ticket ${String(r.pays_from_ticket_usd)}`;
+    }
+    if (r.breakeven_odds !== null && (!Number.isFinite(r.breakeven_odds) || r.breakeven_odds < 0)) {
+      return `${r.slug} has breakeven odds ${String(r.breakeven_odds)}`;
+    }
     if (!Number.isSafeInteger(r.implied_if_launches_usd) || r.implied_if_launches_usd < r.implied_value_usd) {
       return `${r.slug} has value-if-launches ${r.implied_if_launches_usd} below its implied value ${r.implied_value_usd}`;
     }

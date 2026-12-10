@@ -312,6 +312,12 @@ export interface OddsTermRow {
   brier: number;
   auc: number;
   wf_brier: number;
+  /** Walk-forward AUC, same single-split protocol as wf_brier. */
+  wf_auc: number;
+  /** Walk-forward Brier, rolling 5-cut protocol (cuts 0.5/0.6/0.7/0.8/0.9, test = next 10%). */
+  wf_brier_rolling: number;
+  /** Walk-forward AUC, rolling 5-cut protocol. */
+  wf_auc_rolling: number;
   tag: 'base' | 'kept' | 'rejected';
 }
 
@@ -322,6 +328,12 @@ export interface OddsValidation {
   auc_oof: number;
   brier_oof: number;
   brier_wf: number;
+  /** Walk-forward AUC (single-split), shipped stage. */
+  wf_auc: number;
+  /** Walk-forward Brier (rolling 5-cut), shipped stage. */
+  brier_wf_rolling: number;
+  /** Walk-forward AUC (rolling 5-cut), shipped stage. */
+  auc_wf_rolling: number;
   base_rate: number;
   peer_count: number;
   /** Out-of-fold predicted probability per peer slug, at the shipped stage. */
@@ -356,10 +368,12 @@ export function familyFlagOfSlug(slug: string, pool: TokenizedRef[]): number {
 /**
  * The ordered stage validation. For every stage: 5-fold out-of-fold by hash of
  * the slug, and walk-forward over five chronological quintiles (expanding
- * window, quintiles 2-5 tested). A stage is kept only when its OOF Brier
- * falls AND its OOF AUC rises against the last kept stage — the placebo and
- * the TEST stages are judged by exactly the same rule, so a pass would have
- * shipped them and a fail is evidence, not a foregone conclusion.
+ * window, quintiles 2-5 tested), plus the rolling 5-cut walk-forward
+ * (cuts 0.5/0.6/0.7/0.8/0.9, test = next 10%) that is the reporting standard
+ * from v1.7. A stage is kept only when its OOF Brier falls AND its OOF AUC
+ * rises against the last kept stage — the placebo and the TEST stages are
+ * judged by exactly the same rule, so a pass would have shipped them and a
+ * fail is evidence, not a foregone conclusion.
  *
  * Honest family flag (the peer's stored `family` is the full-ledger scoring
  * flag and is NEVER used here): before the stage loop, the walk-forward flag
@@ -408,6 +422,9 @@ export function validateOddsStages(peers: OddsPeer[], tokenized?: TokenizedRef[]
   let shippedStage = 0;
   let shippedOof: number[] = [];
   let shippedWfBrier = 0;
+  let shippedWfAuc = 0;
+  let shippedWfBrierRolling = 0;
+  let shippedWfAucRolling = 0;
 
   for (let stage = 0; stage < ODDS_STAGES.length; stage++) {
     // 5-fold out-of-fold by FNV-1a hash of the slug, family fold-local
@@ -445,6 +462,25 @@ export function validateOddsStages(peers: OddsPeer[], tokenized?: TokenizedRef[]
       }
     }
     const wfBrier = brierScore(wfY, wfP);
+    const wfAuc = aucScore(wfY, wfP);
+    // Walk-forward, rolling 5-cut protocol (v1.7 reporting standard): cuts
+    // 0.5/0.6/0.7/0.8/0.9 of the dated peers, test = the next 10%, train =
+    // everything before the cut; same time-local family flags as above.
+    const rollY: number[] = [];
+    const rollP: number[] = [];
+    for (const cut of [0.5, 0.6, 0.7, 0.8, 0.9]) {
+      const cutIdx = Math.floor(cut * n);
+      const rollTrain = sorted.slice(0, cutIdx);
+      const rollTest = sorted.slice(cutIdx, Math.min(n, cutIdx + Math.floor(0.1 * n)));
+      if (rollTrain.length < 10 || rollTest.length === 0) continue;
+      const rollFit = fitLogistic(withFamily(rollTrain, famWf), stage);
+      for (const p of rollTest) {
+        rollY.push(p.y);
+        rollP.push(predictOdds(rollFit, { ...p, family: famWf.get(p.slug) ?? 0 }));
+      }
+    }
+    const wfBrierRolling = brierScore(rollY, rollP);
+    const wfAucRolling = aucScore(rollY, rollP);
     let tag: OddsTermRow['tag'];
     if (stage === 0) {
       tag = 'base';
@@ -452,16 +488,22 @@ export function validateOddsStages(peers: OddsPeer[], tokenized?: TokenizedRef[]
       shippedStage = 0;
       shippedOof = oof;
       shippedWfBrier = wfBrier;
+      shippedWfAuc = wfAuc;
+      shippedWfBrierRolling = wfBrierRolling;
+      shippedWfAucRolling = wfAucRolling;
     } else if (lastKept !== null && brier < lastKept.brier && auc > lastKept.auc) {
       tag = 'kept';
       lastKept = { brier, auc };
       shippedStage = stage;
       shippedOof = oof;
       shippedWfBrier = wfBrier;
+      shippedWfAuc = wfAuc;
+      shippedWfBrierRolling = wfBrierRolling;
+      shippedWfAucRolling = wfAucRolling;
     } else {
       tag = 'rejected';
     }
-    terms.push({ name: ODDS_STAGES[stage]!.name, brier: round4(brier), auc: round4(auc), wf_brier: round4(wfBrier), tag });
+    terms.push({ name: ODDS_STAGES[stage]!.name, brier: round4(brier), auc: round4(auc), wf_brier: round4(wfBrier), wf_auc: round4(wfAuc), wf_brier_rolling: round4(wfBrierRolling), wf_auc_rolling: round4(wfAucRolling), tag });
   }
 
   const oofPred: Record<string, number> = {};
@@ -485,6 +527,9 @@ export function validateOddsStages(peers: OddsPeer[], tokenized?: TokenizedRef[]
     auc_oof: round4(aucScore(yAll, shippedOof)),
     brier_oof: round4(brierScore(yAll, shippedOof)),
     brier_wf: round4(shippedWfBrier),
+    wf_auc: round4(shippedWfAuc),
+    brier_wf_rolling: round4(shippedWfBrierRolling),
+    auc_wf_rolling: round4(shippedWfAucRolling),
     base_rate: round4(peers.length > 0 ? peers.reduce((s, p) => s + p.y, 0) / peers.length : 0),
     peer_count: peers.length,
     oof_pred: oofPred,

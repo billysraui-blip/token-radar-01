@@ -70,7 +70,7 @@ try {
   // chmod'd by us below. The directory's mode is the harness's business and
   // does not affect the output, so a failed chmod here is not fatal.
 }
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ridge, validation, economics: radar.economics, value: radar.value, odds: radar.odds, integrity: radar.integrity })}\n`);
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board, summary: radar.selection, model: radar.ols, validation, economics: radar.economics, value: radar.value, odds: radar.odds, integrity: radar.integrity })}\n`);
 chmodSync(join(out, 'board.json'), 0o644);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
 chmodSync(join(out, 'data.js'), 0o644);
@@ -132,16 +132,18 @@ process.stdout.write(
     `${snapshot.audit.invalid_tvl} invalid TVL, ${snapshot.audit.invalid_rows} invalid rows skipped), ` +
     `${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored ` +
     `(${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: ${value.model} R2 ${radar.ridge.r2} on ${radar.ridge.peer_count} peers, residual SD ${radar.ridge.resid_sd} log10` +
-    ` (Huber LOO miss x${value.huber.loo_median_miss} vs ridge x${value.ridge.loo_median_miss}: ${value.model} ships)\n` +
+    `token radar: ${value.model} R2 ${radar.ols.r2} on ${radar.ols.peer_count} peers, residual SD ${radar.ols.resid_sd} log10` +
+    ` (OLS LOO miss x${value.loo_median_miss} vs ridge x${value.ridge.loo_median_miss}; rolling WF OLS x${value.wf_rolling_median_miss ?? 'n/a'} vs ridge x${value.ridge.wf_rolling_median_miss ?? 'n/a'}: ${value.model} ships)\n` +
     `token radar: LOO median miss x${validation.loo.median_miss_factor} (mean log error ${validation.loo.mean_abs_log10_error}), ` +
     `walk-forward median miss x${validation.walk_forward.median_miss_factor ?? 'n/a'}, ` +
+    `rolling 5-cut walk-forward median miss x${validation.walk_forward_rolling.pooled_median_miss_factor ?? 'n/a'} (n=${validation.walk_forward_rolling.pooled_n}), ` +
     `range honesty ${validation.range_honesty.in_range}/${validation.range_honesty.n} (${validation.range_honesty.pct_in_range}%), ` +
     `terms kept ${validation.terms.kept.length}/${validation.terms.total}\n` +
     `token radar: empirical range P10 ${value.range.p10} / P25 ${value.range.p25} / P75 ${value.range.p75} / P90 ${value.range.p90} log10, ` +
     `coverage P25-75 ${value.coverage.p25_75}% / P10-90 ${value.coverage.p10_90}%\n` +
     `token radar: odds stage ${oddsValidation.shipped_stage} on ${oddsValidation.peer_count} peers, ` +
-    `AUC OOF ${oddsValidation.auc_oof}, Brier OOF ${oddsValidation.brier_oof}, Brier WF ${oddsValidation.brier_wf}\n` +
+    `AUC OOF ${oddsValidation.auc_oof}, Brier OOF ${oddsValidation.brier_oof}, Brier WF ${oddsValidation.brier_wf} (AUC ${oddsValidation.wf_auc}), ` +
+    `rolling WF Brier ${oddsValidation.brier_wf_rolling} (AUC ${oddsValidation.auc_wf_rolling})\n` +
     `token radar: verdicts FARM ${radar.economics.verdict_counts.FARM} / MARGINAL ${radar.economics.verdict_counts.MARGINAL} / SKIP ${radar.economics.verdict_counts.SKIP}` +
     ` (top 10: FARM ${radar.economics.verdict_top10.FARM} / MARGINAL ${radar.economics.verdict_top10.MARGINAL} / SKIP ${radar.economics.verdict_top10.SKIP})` +
     `, total implied $${radar.integrity.total_implied.toLocaleString('en-US')}, checksum ${radar.integrity.checksum}\n` +
