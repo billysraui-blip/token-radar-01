@@ -13,7 +13,7 @@ button{cursor:pointer}
 .num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
 .top{max-width:1360px;margin:0 auto;padding:12px 28px 10px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:baseline}
 .brand{display:flex;align-items:center;gap:10px}
-.mark{width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px rgba(240,180,41,.18),0 0 18px rgba(240,180,41,.55)}
+.mark{width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px rgba(240,180,41,.18)}
 .brand-name{font-family:var(--mono);font-size:13px;letter-spacing:.22em;color:var(--ink)}
 .top-meta{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:13px}
 .theme-btn{min-height:34px;padding:0 14px;font-size:13px}
@@ -45,8 +45,6 @@ button{cursor:pointer}
 .farm-hero b{color:var(--accent);font-family:var(--mono)}
 .sep-row td{background:var(--surface2);color:var(--muted);font-size:12px;font-weight:700;padding:6px 12px}
 .integ-strip strong{color:var(--teal)}
-.pin{border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--muted);font-size:13px;line-height:1;padding:3px 7px;margin-left:4px}
-.pin[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
 .odds{min-width:90px}
 .odds .track{margin-top:4px}
 .sandbox{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:6px}
@@ -73,7 +71,6 @@ button{cursor:pointer}
 .chip button{border:0;background:none;color:var(--accent);font-size:15px;line-height:1;padding:2px 6px;border-radius:50%}
 .count{color:var(--muted);font-size:13px;margin-left:auto}
 .btn{min-height:38px;padding:0 16px;border:1px solid var(--border);border-radius:8px;background:var(--surface2)}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
 .table-wrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:14px}
 caption{color:var(--muted);font-size:12px;text-align:left;padding:12px 16px 0}
@@ -94,15 +91,14 @@ tbody tr:hover{background:var(--surface2)}
 .sens{font-size:13px;max-width:560px}
 .sens th,.sens td{padding:7px 10px}
 .track{position:relative;height:8px;border-radius:4px;background:var(--surface2);margin-top:6px;border:1px solid var(--border)}
-.track i{position:absolute;top:0;bottom:0;background:rgba(240,180,41,.4);border-radius:4px}
+.track i{position:absolute;inset:0;background:rgba(240,180,41,.4);border-radius:4px}
 .pill{display:inline-block;padding:2px 9px;border-radius:999px;border:1px solid var(--border);font-size:12px;color:var(--muted);white-space:nowrap}
 .empty{padding:28px;text-align:center;color:var(--muted)}
-.method{padding:22px 24px}
+.method,.detail{padding:22px 24px}
 .method h2{margin-bottom:10px}
 .method h3{margin:20px 0 6px;color:var(--accent)}
 .method p,.method li{color:var(--muted);max-width:78ch}
 .method ul,.method ol{margin:6px 0;padding-left:22px;display:grid;gap:5px}
-.detail{padding:22px 24px}
 .detail-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
 .detail-rank{color:var(--muted);font-family:var(--mono);font-size:13px}
 .detail h2{font-size:26px;margin-top:14px}
