@@ -62,9 +62,6 @@ function solve(aIn, bIn) {
 }
 function sig(z) { return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z)))); }
 function fnv(str) { var h = 0x811c9dc5, i; for (i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); }
-var SUPER = { vaults: 'Yield,Yield Aggregator,Risk Curators,Onchain Capital Allocator,Liquidity Manager,Token Locker,Indexes,Collateral Management,DOR', money: 'Lending,CDP,Uncollateralized Lending,Interest Rate Derivatives,Collateral Markets', trading: 'Dexs,Derivatives,Options,Synthetics,Prediction Market,Leveraged Farming,OTC Marketplace,NFT Marketplace,Basis Trading', bridges: 'Bridge,Canonical Bridge,Cross Chain Bridge', staking: 'Liquid Staking,Liquid Restaking,Restaking,Restaked BTC,Staking Pool,Anchor BTC,Decentralized BTC', realworld: 'RWA,Stablecoin Issuer,Dual-Token Stablecoin,Algo-Stables,Stablecoin Wrapper,CeDeFi,Payments,Crypto Card Issuer,Reserve Currency,CEX,Chain,Launchpad,Privacy,AI Agents,Decentralized AI,Governance Incentives,Insurance,Farm' };
-var SUPER_OF = {};
-Object.keys(SUPER).forEach(function (g) { SUPER[g].split(',').forEach(function (c) { SUPER_OF[c] = g; }); });
 function fitOLS(peers) {
  var beta = [0, 0.5], W = 2 / Math.LN10, a, b;
  if (peers.length >= 10) {
@@ -73,10 +70,9 @@ function fitOLS(peers) {
   beta = solve(xtx, xty);
  }
  var res = peers.map(function (p) { return { c: p.c, r: Math.max(-W, Math.min(W, p.y - (beta[0] + beta[1] * p.x[1]))) }; });
- var gm = median(res.map(function (o) { return o.r; })) || 0, byCat = {}, bySup = {}, catFx = {}, supFx = {};
- res.forEach(function (o) { (byCat[o.c] = byCat[o.c] || []).push(o.r); var g = SUPER_OF[o.c]; if (g) (bySup[g] = bySup[g] || []).push(o.r); });
- Object.keys(bySup).forEach(function (g) { var n = bySup[g].length; supFx[g] = gm + (n / (n + 40)) * (median(bySup[g]) - gm); });
- Object.keys(byCat).forEach(function (c) { var n = byCat[c].length, pr = SUPER_OF[c] ? (supFx[SUPER_OF[c]] !== undefined ? supFx[SUPER_OF[c]] : gm) : gm; catFx[c] = pr + (n / (n + 40)) * (median(byCat[c]) - pr); });
+ var gm = median(res.map(function (o) { return o.r; })) || 0, byCat = {}, catFx = {};
+ res.forEach(function (o) { (byCat[o.c] = byCat[o.c] || []).push(o.r); });
+ Object.keys(byCat).forEach(function (c) { var n = byCat[c].length; catFx[c] = gm + (n / (n + 40)) * (median(byCat[c]) - gm); });
  return { beta: beta, catFx: catFx, gm: gm };
 }
 function odRaw(p) {
@@ -225,8 +221,9 @@ function renderSummary() {
  var vk = vt.filter(function (t) { return t.tag === 'kept'; }).length;
  var ok = ot.filter(function (t) { return t.tag === 'kept'; }).length;
  var cov = (DATA.value && DATA.value.coverage) || {};
+ var wf = (DATA.validation && DATA.validation.walk_forward) || {}, wfr = (DATA.validation && DATA.validation.walk_forward_rolling) || {};
  var cards = [
-  ['LOO miss', '×' + (DATA.validation && DATA.validation.loo ? DATA.validation.loo.median_miss_factor.toFixed(2) : '—'), '128 peers'],
+  ['WF miss', '×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—'), '90 priced peers · rolling ×' + (typeof wfr.pooled_median_miss_factor === 'number' ? wfr.pooled_median_miss_factor.toFixed(2) : '—')],
   ['Range honesty', Math.round(cov.p25_75 || 0) + '% / ' + Math.round(cov.p10_90 || 0) + '%', 'P25–P75 / P10–P90'],
   ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · WF ' + od.brier_wf.toFixed(3) : ''],
   ['Terms kept', vk + '/' + vt.length + ' value · ' + ok + '/' + ot.length + ' odds', 'kept'],
@@ -260,7 +257,7 @@ function renderValidation() {
  var vse = (cv && Array.isArray(cv.se)) ? cv.se : null;
  function bs(i) { var v = b[i].toFixed(2); return v + ((vse && typeof vse[i] === 'number') ? ' ± ' + vse[i].toFixed(2) : ''); }
  var f = 'Implied = if-launches × odds.';
- if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) + category effect · R² ' + (typeof ol.r2 === 'number' ? ol.r2.toFixed(4) : '—');
+ if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) + category effect · R² ' + (typeof ol.r2 === 'number' ? ol.r2.toFixed(4) : '—') + ' · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
  $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f);
 }
 function collectOptions() {
@@ -575,9 +572,9 @@ function courtsHtml(which) {
   var cv2 = (DATA.coefficients && DATA.coefficients.value) || null;
   function vix(name) { return (cv2 && Array.isArray(cv2.features)) ? cv2.features.indexOf(name) : -1; }
   var cov = (DATA.value && DATA.value.coverage) || {}, rh = (DATA.validation && DATA.validation.range_honesty) || null;
-  return tbl('Value terms — 128 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
+  return tbl('Value terms — 90 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
    vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_median_miss === 'number' ? t.wf_median_miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + (t.tag === 'kept' ? 'kept — helps' : t.tag === 'dropped' ? 'dropped — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
-  + '<p class="fn">Sequential additions; kept if LOO + a WF protocol improve. β ± SE: OLS SEs, df 126.</p>'
+  + '<p class="fn">Sequential additions; kept if LOO + a WF protocol improve. β ± SE: OLS SEs, df 88.</p>'
   + tbl('Range honesty', [{ t: 'Band' }, { t: 'Stated', n: 1 }, { t: 'Measured', n: 1 }],
    '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
    + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
@@ -602,7 +599,7 @@ function valueScatter() {
  var W = 520, H = 240, L = 46, R = 10, T = 8, B = 30;
  function X(v) { return L + ((v - x0) / (x1 - x0)) * (W - L - R); }
  function Y(v) { return T + (1 - (v - y0) / (y1 - y0)) * (H - T - B); }
- var s = '<h3>Value scatter — 128 traded peers</h3><div style="max-width:520px"><svg viewBox="0 0 ' + W + ' ' + H + '">';
+ var s = '<h3>Value scatter — 90 priced peers</h3><div style="max-width:520px"><svg viewBox="0 0 ' + W + ' ' + H + '">';
  s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(beta[0] + beta[1] * x0).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(beta[0] + beta[1] * x1).toFixed(1) + '" stroke="#f0b429" stroke-width="2"/>';
  pts.forEach(function (c) { s += '<circle cx="' + X(c.x).toFixed(1) + '" cy="' + Y(c.y).toFixed(1) + '" r="3" fill="' + (c.nw ? '#f07f2e' : '#7aa7ff') + '"/>'; });
  s += '</svg></div>';
@@ -625,7 +622,7 @@ function showMethod() {
   + '.</p>';
  var cal = calibSvg();
  $('method-body').innerHTML =
-  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL + category effect) × <strong>token odds</strong>. Ridge lost LOO ×3.93 vs ×3.33, WF ×3.51 vs ×2.77; OLS adopted.</p>'
+  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL + category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.29, rolling ×2.25, LOO ×3.67. Ridge wins LOO ×3.31 and WF ×2.17 but fails rolling ×3.04; OLS passes all three gates, so OLS ships.</p>'
   + '<div class="m2"><div>'
   + courtsHtml('value')
   + valueScatter()
@@ -641,7 +638,7 @@ function showMethod() {
   + '<strong>FARM</strong>: net/h &ge; $25 and net clears carry; '
   + '<strong>MARGINAL</strong>: net &gt; 0; else <strong>SKIP</strong>. '
   + 'At $150/$100/$50: ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
-  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10.</p>'
+  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.86 log10. Rows in the 7 dropped categories use the global fallback ×0.9994, not a fitted effect.</p>'
   ;
 }
 function setView(v) {
