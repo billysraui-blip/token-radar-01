@@ -211,7 +211,6 @@ function sortRows(list) {
   return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
  });
 }
-function farmCount() { var vc = (DATA.economics && DATA.economics.verdict_counts) || null; return vc ? (vc.FARM || 0) : 0; }
 function renderSummary() {
  var med = median(ROWS.map(function (r) { return r.implied_value_usd; }));
  var vc = (DATA.economics && DATA.economics.verdict_counts) || null;
@@ -225,8 +224,8 @@ function renderSummary() {
   ['WF miss', '×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—'), '90 priced peers · rolling ×' + (typeof wfr.pooled_median_miss_factor === 'number' ? wfr.pooled_median_miss_factor.toFixed(2) : '—')],
   ['Range honesty', Math.round(cov.p25_75 || 0) + '% / ' + Math.round(cov.p10_90 || 0) + '%', 'P25–P75 / P10–P90'],
   ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · WF ' + od.brier_wf.toFixed(3) : ''],
-  ['Terms shipped', vs + '/' + vt.length + ' value · ' + ok + '/' + (ot.length - 1) + ' odds', 'value kept = helps, not shipped'],
-  ['Farm verdicts', farmCount() + ' FARM of ' + ROWS.length, (vc ? (vc.MARGINAL || 0) + ' marginal · ' + (vc.SKIP || 0) + ' skip' : '')],
+  ['Terms shipped', vs + '/' + vt.length + ' value · ' + ok + '/' + (ot.length - 1) + ' odds', 'kept = helps, not shipped'],
+  ['Farm verdicts', (vc ? vc.FARM || 0 : 0) + ' FARM of ' + ROWS.length, (vc ? (vc.MARGINAL || 0) + ' marginal · ' + (vc.SKIP || 0) + ' skip' : '')],
   ['Watchlist', (DATA.watchlist_size || 0) + ' / ' + (DATA.watchlist_size || 0), 'all watchlist on board · median ' + fmtUsd(med) + ' (200 rows)'],
  ];
  $('cards').innerHTML = cards.map(function (c) { return '<div><dt>' + c[0] + '</dt><dd>' + c[1] + '<small>' + c[2] + '</small></dd></div>'; }).join('');
@@ -235,7 +234,6 @@ function renderSummary() {
  $('meta-model').textContent = DATA.model_version || 'ols';
  renderValidation();
  renderAcct();
- renderEvidence();
  renderIntegrity();
 }
 function renderAcct() {
@@ -256,8 +254,10 @@ function renderValidation() {
  var vse = (cv && Array.isArray(cv.se)) ? cv.se : null;
  function bs(i) { var v = b[i].toFixed(2); return v + ((vse && typeof vse[i] === 'number') ? ' ± ' + vse[i].toFixed(2) : ''); }
  var f = 'Implied = if-launches × odds.';
- if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) · R² ' + (typeof ol.r2 === 'number' ? ol.r2.toFixed(4) : '—') + ' · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
- $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f);
+ var wf = (DATA.validation && DATA.validation.walk_forward) || {};
+ var claim = 'fitted on ' + (ol.peer_count || 90) + ' live-token peers; walk-forward miss ×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—');
+ if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
+ $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f) + ' · <strong>' + esc(claim) + '</strong>';
 }
 function collectOptions() {
  var cats = {}, chains = {};
@@ -277,7 +277,7 @@ function resetFilters() {
  state.sort = 'implied'; state.dir = -1;
  readControls(); renderBoard();
 }
-var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'Age'], ['odds', 'Odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['verdict', 'Verdict'], ['nethour', 'Net/hour (before carry)']];
+var COLS = [['rank', 'Rank'], ['name', 'Protocol'], ['tvl', 'TVL'], ['age', 'Age'], ['odds', 'Odds'], ['iflaunch', 'If launches'], ['implied', 'Implied'], ['plan', 'Farm plan'], ['verdict', 'Verdict'], ['nethour', 'Net/hour (before carry)']];
 function oddsBar(o) {
  if (o === null) return '<span style="color:var(--muted)">n/a</span>';
  return '<div class="odds"><span class="num">' + (o * 100).toFixed(1) + '%</span><div class="track"><i style="left:0;width:' + Math.max(1, o * 100).toFixed(1) + '%"></i></div></div>';
@@ -285,6 +285,12 @@ function oddsBar(o) {
 function rankCell(r) {
  var rr = (typeof r.rank_lo === 'number' && typeof r.rank_hi === 'number') ? ' [' + r.rank_lo + '–' + r.rank_hi + ']' : '';
  return '<span class="num">#' + r.rank + rr + '</span>';
+}
+function planShort(r) {
+ var s = (r.farm_steps || [])[1] || '';
+ var m = s.match(/^(\w+)( or deposit)? \$([0-9,]+)/);
+ var t = s.match(/Time: (\d+) minutes/);
+ return m ? m[1] + (m[2] || '') + ' $' + m[3] + (t ? ' · ' + t[1] + ' min' : '') : '—';
 }
 function renderBoard() {
  readControls();
@@ -305,7 +311,7 @@ function renderBoard() {
   $('board-empty').hidden = true;
   body.innerHTML = sorted.map(function (r, ix) {
    var e = econOf(r);
-   var sep = farmView && ix === nFarm ? '<tr class="sep-row"><td colspan="9">Closest marginals — just below the $25/h hurdle</td></tr>' : '';
+   var sep = farmView && ix === nFarm ? '<tr class="sep-row"><td colspan="10">Closest marginals — just below the $25/h hurdle</td></tr>' : '';
    var w = '';
    if (farmView && e.verdict === 'MARGINAL') {
     var p = [];
@@ -315,12 +321,13 @@ function renderBoard() {
    }
    return sep + '<tr data-slug="' + esc(r.slug) + '">'
     + '<td>' + rankCell(r) + '</td>'
-    + '<td><div class="name"><b>' + esc(r.name) + '</b><span>' + esc(r.slug) + '</span></div></td>'
+    + '<td><div class="name"><b>' + esc(r.name) + ' <span class="pill">Pre-token</span></b><span>' + esc(r.slug) + '</span></div></td>'
     + '<td class="num">' + fmtUsd(r.tvl_usd) + '</td>'
     + '<td class="num">' + fmtAge(r.age_days) + '</td>'
     + '<td>' + oddsBar(oddsOf(r)) + '</td>'
     + '<td class="num">' + fmtUsd(r.implied_if_launches_usd) + '</td>'
     + '<td class="num"><b>' + fmtUsd(r.implied_value_usd) + '</b></td>'
+    + '<td class="num">' + esc(planShort(r)) + '</td>'
     + '<td><span class="verdict v-' + e.verdict + '">' + e.verdict + '</span></td>'
     + '<td class="num ' + (e.netPerHour >= 0 ? 'pos' : 'neg') + '">' + fmtPerHour(e.netPerHour) + w + '</td></tr>';
   }).join('');
@@ -419,7 +426,7 @@ function ladderHtml(r) {
   + bar('Size curve', rg, '×' + (rg / r.tvl_usd).toFixed(3) + ' · ' + fmtUsd(rg))
   + bar('No category adjustment', ifl, fmtUsd(ifl))
   + bar('Token odds', r.implied_value_usd, '×' + (od === null ? '—' : od.toFixed(2)) + ' · ' + fmtUsd(r.implied_value_usd))
-  + '</div><p class="fn" style="margin-top:6px">Log scale. R² ' + (typeof m.r2 === 'number' ? m.r2.toFixed(2) : '—') + ' · AUC ' + (DATA.odds && typeof DATA.odds.auc_oof === 'number' ? DATA.odds.auc_oof.toFixed(3) : '—') + '.</p>';
+  + '</div><p class="fn">Log scale. R² ' + (typeof m.r2 === 'number' ? m.r2.toFixed(2) : '—') + ' · AUC ' + (DATA.odds && typeof DATA.odds.auc_oof === 'number' ? DATA.odds.auc_oof.toFixed(3) : '—') + '.</p>';
  var oc = r.odds_components;
  if (oc) {
   var sum = 0;
@@ -559,11 +566,6 @@ function tbl(title, head, rows) {
   + rows + '</tbody></table></div>';
 }
 function bse(c, ix) { if (!c || !Array.isArray(c.beta) || !Array.isArray(c.se) || ix < 0 || ix >= c.beta.length) return '—'; return c.beta[ix].toFixed(2) + ' ± ' + c.se[ix].toFixed(2); }
-function renderEvidence() {
- var el = $('evidence');
- if (!el) return;
- el.innerHTML = '<div>' + courtsHtml('value') + '</div><div>' + courtsHtml('odds') + '</div>';
-}
 function courtsHtml(which) {
  if (which === 'value') {
   var vt = (DATA.value && Array.isArray(DATA.value.terms)) ? DATA.value.terms : null;
@@ -573,19 +575,19 @@ function courtsHtml(which) {
   var cov = (DATA.value && DATA.value.coverage) || {}, rh = (DATA.validation && DATA.validation.range_honesty) || null;
   return tbl('Value terms — 90 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'Rolling', n: 1 }, { t: 'LOO RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
    vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_median_miss === 'number' ? t.wf_median_miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_rolling_median_miss === 'number' ? t.wf_rolling_median_miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + (t.name === 'log10(TVL)' ? 'shipped' : t.tag === 'kept' ? 'helps — not shipped' : t.tag === 'dropped' ? 'dropped — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
-  + '<p class="fn">Terms vs the shipped TVL-only curve; kept if LOO + a WF protocol improve (helps, not shipped). Rolling = pooled 5-cut WF. β ± SE: OLS SEs, df 88.</p>'
+  + '<p class="fn">Kept if LOO + a WF protocol improve. Rolling = pooled 5-cut WF.</p>'
   + tbl('Range honesty', [{ t: 'Band' }, { t: 'Stated', n: 1 }, { t: 'Measured', n: 1 }],
    '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
    + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
    + '<tr><td>±1.28σ interval (LOO)</td><td class="num">80%</td><td class="num">' + (rh ? Math.round(rh.pct_in_range) + '% (' + rh.in_range + '/' + rh.n + ')' : '—') + '</td></tr>')
-  + '<p class="fn">Bands = empirical quantiles of OLS LOO residuals; ±1.28σ row is a normal interval, not a quantile band.</p>';
+  + '<p class="fn">Bands = quantiles of OLS LOO residuals; ±1.28σ row is a normal interval.</p>';
  }
  var ot = (DATA.odds && Array.isArray(DATA.odds.terms)) ? DATA.odds.terms : null;
  if (!ot) return '';
  var co = (DATA.coefficients && DATA.coefficients.odds) || null;
  return tbl('Odds terms — 542 peers', [{ t: 'Term' }, { t: 'Brier', n: 1 }, { t: 'AUC', n: 1 }, { t: 'WF Brier', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
   ot.map(function (t, ix) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">' + (typeof t.brier === 'number' ? t.brier.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.auc === 'number' ? t.auc.toFixed(3) : '—') + '</td><td class="num">' + (typeof t.wf_brier === 'number' ? t.wf_brier.toFixed(3) : '—') + '</td><td class="num">' + (ix ? bse(co, ix) : '—') + '</td><td>' + (t.tag === 'kept' ? 'kept — Brier↓ AUC↑' : t.tag === 'rejected' ? 'rejected — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
-  + '<p class="fn">OOF 5-fold by slug hash; WF 0.220 / 0.752; rolling WF 0.218 / 0.719. β ± SE: penalised Hessian (λ=1).</p>';
+  + '<p class="fn">OOF 5-fold by slug hash; WF 0.220 / 0.752; rolling 0.218 / 0.719.</p>';
 }
 function valueScatter() {
  var peers = (DATA.train && Array.isArray(DATA.train.value_peers)) ? DATA.train.value_peers : [];
@@ -621,7 +623,7 @@ function showMethod() {
   + '.</p>';
  var cal = calibSvg();
  $('method-body').innerHTML =
-  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL, no category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.14, rolling ×2.03, LOO ×3.62. Ridge beats OLS on LOO (×3.31 vs ×3.62) but fails rolling ×3.04; best LOO overall is A2s ×3.25. OLS passes all three gates (WF ≤ ×2.60, rolling ≤ ×2.60, LOO ≤ ×3.70), so OLS ships.</p>'
+  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL, no category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.14, rolling ×2.03, LOO ×3.62. Ridge wins LOO (×3.31) but fails rolling ×3.04; best LOO overall is A2s ×3.25. OLS passes all three gates, so OLS ships.</p>'
   + '<div class="m2"><div>'
   + courtsHtml('value')
   + valueScatter()
@@ -631,13 +633,13 @@ function showMethod() {
   + (cal ? '<h3>Odds calibration</h3><p style="color:var(--muted);font-size:13px">Decile bins; dashed = perfect.</p><div style="max-width:560px">' + cal + '</div>' : '')
   + cohortHtml()
   + '</div></div>'
-  + '<h3>Range and data coverage</h3><p><strong>Coverage grades A–D = data coverage, not confidence in value.</strong> A needs 12+ same-category peers and complete data, B 6+ peers; C thin or missing, D double-missing or extreme TVL. '
+  + '<h3>Range and data coverage</h3><p><strong>Coverage grades A–D = data coverage, not confidence in value.</strong> A needs 12+ same-category peers and complete data, B 6+ peers; C thin/missing, D double-missing/extreme TVL. '
   + ((DATA.selection && DATA.selection.early_tier2_category_relaxed) || 22) + ' of 200 rows are tier 2 (category filter only).</p>'
   + '<h3>Farm economics</h3><p>Allocation = 7.5% &times; implied &times; deposit &divide; TVL; deposit 0.02% of TVL (cap $10K, floor $10); gas 18 tx; 2.5-5 h, 12 wks; carry 4%/12 wks. '
   + '<strong>FARM</strong>: net/h &ge; $25 and net clears carry; '
   + '<strong>MARGINAL</strong>: net &gt; 0; else <strong>SKIP</strong>. '
   + 'At the $150/$100/$50 min. test position (TVL ≥$1B / $100M–$1B / <$100M): ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
-  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10. One size curve for every row — no category adjustment. Win is on median miss only: RMSE loses to A2 on WF (0.934 vs 0.929) and rolling (0.952 vs 0.933); the rolling win is pooled-median only (1 of 5 cuts won); best LOO is A2s ×3.25, not this model.</p>'
+  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10. One size curve, no category adjustment. Win is on median miss only: RMSE loses to A2 on WF (0.934 vs 0.929) and rolling (0.952 vs 0.933); the rolling win is pooled-median only (1 of 5 cuts won); best LOO is A2s ×3.25, not this model.</p>'
   ;
 }
 function setView(v) {
