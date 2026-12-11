@@ -9,15 +9,15 @@
 //
 // Model, in one paragraph: peers are the protocols with a positive market
 // cap. The size curve is log10(mcap) = intercept + slope x log10(TVL),
-// fitted by OLS (exact, closed-form, deterministic); residuals are winsorised
-// at +/-2 natural log before the category effect is computed. A category
-// effect — the median winsorised residual of the category's peers, shrunk by
-// n / (n + 40) toward the global median residual — is added to the OLS
-// prediction. The fit uses the 90 clean priced peers (see
-// valuePeersFromSnapshot). The 5-feature ridge is fitted and compared on the
-// same leave-one-out / walk-forward protocols and rejected — see the value
-// summary in data.js. A2 validation on the 90 peers: LOO x3.6682,
-// single-split walk-forward x2.2858, rolling 5-cut x2.2481. Implied value is 10 to that prediction,
+// fitted by OLS (exact, closed-form, deterministic) — ONE curve for every
+// row, with no category adjustment at all: the category effect was tested
+// in the evidence court and lost on every protocol (see validateValueModel),
+// so the shipped model is the bare TVL-only curve. The fit uses the 90
+// clean priced peers (see valuePeersFromSnapshot). The 5-feature ridge is
+// fitted and compared on the same leave-one-out / walk-forward protocols
+// and rejected — see the value summary in data.js. TVL-only validation on
+// the 90 peers: LOO x3.6191, single-split walk-forward x2.1446, rolling
+// 5-cut x2.0288. Implied value is 10 to that prediction,
 // clamped to a safety band of [max(1, 0.002 x TVL), 5 x TVL]. The range is
 // EMPIRICAL: P25-P75 and P10-P90 of the leave-one-out residuals, with
 // measured coverage. A separate logistic odds model (lib/odds.ts) estimates
@@ -250,26 +250,29 @@ function finishFit(peers: Peer[], beta: number[]): RidgeFit {
 
 // ---------------------------------------------------------------- OLS value
 //
-// The shipped value model from v1.12 (A2): ordinary least squares on
-// log10(market cap) against log10(TVL) — intercept + one slope — plus a
-// shrunk category effect, fitted on 90 clean priced peers (the 128 priced
-// peers minus the seven categories in VALUE_EXCLUDED_CATEGORIES). The
-// 5-feature ridge wins LOO and single-split walk-forward on the same 90
-// peers but fails the rolling gate (x3.04 > x2.60); the OLS (A2) passes all
+// The shipped value model from v1.12b (TVL-only): ordinary least squares on
+// log10(market cap) against log10(TVL) — intercept + one slope, nothing
+// else — fitted on 90 clean priced peers (the 128 priced peers minus the
+// seven categories in VALUE_EXCLUDED_CATEGORIES). The category effect
+// (median winsorised residual per category, shrink-40 toward the global
+// median) was the v1.12 A2 recipe; it was re-tested head-to-head against
+// this bare curve on the pre-set protocols and LOST on all three (LOO
+// x3.6682 vs x3.6191, WF x2.2858 vs x2.1446, rolling x2.2481 vs x2.0288),
+// so v1.12b ships the bare curve and the effect is kept only as a court
+// row, tagged dropped. The 5-feature ridge wins LOO on the same 90 peers
+// but fails the rolling gate (x3.04 > x2.60); the TVL-only OLS passes all
 // three v1.12 gates, so the ridge stays only as the reported rejected
-// alternative — see the value summary in data.js. The category recipe: median
-// residual per category, winsorised at +/-2 ln points, shrunk n/(n+40)
-// toward the GLOBAL median residual; a category with no peers in the fit
-// (the seven dropped categories) is scored at that global median
-// (x0.9994). All in log10 units: the winsorisation threshold is
-// 2/ln(10), the slope is base-independent, and the intercept and category
-// effects are the ln figures divided by ln(10).
-
-// A2 (v1.12) has no super-category pools: the category effect shrinks
-// toward the global median residual (see fitOlsFromPeers). The super-category
-// prior was the v1.7–v1.8.3 recipe; it was re-tested as variant A2s in the
-// v1.12 model report and lost on the pre-set rule (rolling x2.2885 vs x2.2481),
-// so it is archived there, not implemented here.
+// alternative — see the value summary in data.js. All in log10 units:
+// intercept 3.8257, slope 0.4142, slope SE 0.1280 (exact OLS, df 88),
+// R² 0.1063, resid SD 0.8718, multiple @ TVL $100M x0.1378.
+//
+// The A2s variant (category effect with a super-category prior) was also
+// re-tested in the v1.12 model report and lost on the pre-set rule
+// (rolling x2.2885 vs x2.2481), so it is archived there, not implemented
+// here. Caveat, printed on the dashboard too: this win is on the locked
+// median-miss metric — RMSE loses to A2 on WF (0.9339 vs 0.9293) and
+// rolling (0.9516 vs 0.9334), the rolling win is pooled-median only
+// (1 of 5 cuts won), and the best LOO overall is A2s (x3.2479).
 
 /** Winsorisation of OLS residuals: +/-2 ln points, expressed in log10 units. */
 const OLS_WINSOR_LOG10 = 2 / Math.LN10;
@@ -279,15 +282,16 @@ const OLS_CATEGORY_SHRINK = 40;
 /**
  * Fit the OLS value model on a peer list. `cols` is the feature subset used
  * (always including the intercept, column 0); the shipped model uses [0, 1]
- * — intercept + log10(TVL) — and the category effect. Extra columns are
- * only for the evidence court, which tests whether chains, age or growth
- * earn their keep on top of the shipped model. `useCategory` false fits the
- * bare size curve (court row 1). The returned beta is length five, with zero
- * in any column not fitted, so the same prediction code scores every fit.
- * Falls back gracefully when peers are scarce, with the same neutral prior
- * as the ridge (intercept only, log-TVL slope 0.5).
+ * — intercept + log10(TVL) — and NO category effect (`useCategory` false).
+ * Extra columns are only for the evidence court, which tests whether
+ * chains, age or growth earn their keep on top of the shipped model, and
+ * `useCategory` true is only for the court row that tests the category
+ * effect itself (the dropped A2 recipe). The returned beta is length five,
+ * with zero in any column not fitted, so the same prediction code scores
+ * every fit. Falls back gracefully when peers are scarce, with the same
+ * neutral prior as the ridge (intercept only, log-TVL slope 0.5).
  */
-export function fitOlsFromPeers(peers: Peer[], cols: number[] = [0, 1], useCategory: boolean = true): RidgeFit {
+export function fitOlsFromPeers(peers: Peer[], cols: number[] = [0, 1], useCategory: boolean = false): RidgeFit {
   const betaFull: number[] = [0, 0, 0, 0, 0];
   if (peers.length >= 10) {
     const k = cols.length;
@@ -321,10 +325,13 @@ export function fitOlsFromPeers(peers: Peer[], cols: number[] = [0, 1], useCateg
   }
   const categoryPeers = new Map<string, number>();
   for (const [key, list] of byCategory) categoryPeers.set(key, list.length);
-  // A2 (v1.12): the category effect shrinks toward the GLOBAL median
-  // residual, not a super-category pool — prior = globalMedianResidual.
-  // A category with no peers in the 90-peer fit has no entry here, so
-  // predictLog10 falls back to the same global median for it.
+  // TVL-only (v1.12b): no category effect is fitted for the shipped
+  // model — the effect shrinks toward the GLOBAL median residual when a
+  // court row asks for it (useCategory true), and a category with no peers
+  // in the 90-peer fit has no entry here, so predictLog10 falls back to
+  // the same global median for it. The shipped fit passes
+  // globalMedianResidual 0 with an empty effect map, so every row is
+  // scored on the bare size curve.
   const categoryEffect = new Map<string, number>();
   if (useCategory) {
     for (const [key, list] of byCategory) {
@@ -338,9 +345,8 @@ export function fitOlsFromPeers(peers: Peer[], cols: number[] = [0, 1], useCateg
 /**
  * Standard errors of the OLS coefficients: the square root of the diagonal
  * of (X'X)^-1 times sigma^2, sigma^2 = RSS / (n - k) from the OLS residuals
- * BEFORE the category effect, over the fitted columns only. These are exact
- * textbook OLS standard errors (the same formula was only an approximation
- * for the ridge). Returns one SE per fitted column, in `cols` order; null
+ * over the fitted columns only. These are exact textbook OLS standard
+ * errors (the same formula was only an approximation for the ridge). Returns one SE per fitted column, in `cols` order; null
  * when too few peers remain for the fit.
  */
 export function olsSes(peers: Peer[], beta: number[], cols: number[] = [0, 1]): number[] | null {
@@ -401,13 +407,14 @@ export function fitRidgeFromPeers(peers: Peer[], cols: number[] = [0, 1, 2, 3, 4
 
 /**
  * The traded protocols of the snapshot (positive market cap and positive
- * TVL) as value-model peers, EXCLUDING the seven categories the A2 fit
- * drops (v1.12): CEX, Bridge, Canonical Bridge, Cross Chain Bridge, Liquid
- * Staking, Liquid Restaking and Restaked BTC — 38 of the 128 priced peers,
- * leaving 90 clean peers. The fit itself is chosen in
+ * TVL) as value-model peers, EXCLUDING the seven categories the TVL-only
+ * fit drops (v1.12): CEX, Bridge, Canonical Bridge, Cross Chain Bridge,
+ * Liquid Staking, Liquid Restaking and Restaked BTC — 38 of the 128 priced
+ * peers, leaving 90 clean peers. The fit itself is chosen in
  * validateValueModel; this only collects the peer list. Board rows from the
- * dropped categories are still scored, with the global-median fallback
- * (see fitOlsFromPeers), and that is disclosed on the dashboard.
+ * dropped categories are still scored, on the same bare size curve as
+ * every other row — there is no category adjustment at all — and that is
+ * disclosed on the dashboard.
  */
 export const VALUE_EXCLUDED_CATEGORIES = new Set([
   'CEX',
@@ -451,8 +458,9 @@ export function predictLog10(x: number[], category: string | null, fit: RidgeFit
 //
 // Honest out-of-sample checks, computed from the snapshot's own 90 clean
 // traded peers — nothing here is assumed or hand-written:
-//   (a) leave-one-out: refit the model (coefficients AND category effects) on
-//       the other 127 peers and predict the held-out one; miss factor is
+//   (a) leave-one-out: refit the model (coefficients — and, for a court
+//       row under test, its category effects) on the other 89 peers and
+//       predict the held-out one; miss factor is
 //       10^|log10 error|, so x2 means the prediction was half or double.
 //   (b) walk-forward, two protocols: a single split at the median listed_at
 //       (fit on the older half, test on the newer half), and the rolling
@@ -463,20 +471,20 @@ export function predictLog10(x: number[], category: string | null, fit: RidgeFit
 //   (c) range honesty: for each peer, does its actual market cap fall inside
 //       its own leave-one-out prediction +/- 1.28 x that refit's residual SD
 //       (the model's 80% interval)? A calibrated 80% interval lands near 80%.
-//   (d) evidence court: each candidate addition to the shipped OLS model
-//       (chains, age, growth) is fitted as an extra OLS regressor and scored
-//       by the same LOO + walk-forward protocols; an addition is kept only
-//       when it improves the LOO median miss AND at least one of the two
-//       walk-forward protocols against the shipped model. The bare size curve
-//       and the category effect are the two kept terms. The model itself is
-//       NOT changed by this diagnostic: it only reports which terms earn
-//       their keep.
+//   (d) evidence court: each candidate addition to the shipped TVL-only
+//       OLS model (chains, age, growth — and the category effect itself)
+//       is fitted as an extra OLS regressor / effect and scored by the same
+//       LOO + walk-forward protocols; an addition is kept only when it
+//       improves the LOO median miss AND at least one of the two
+//       walk-forward protocols against the shipped model. The bare size
+//       curve is the shipped model, so it is the baseline every other row
+//       is judged against. The model itself is NOT changed by this
+//       diagnostic: it only reports which terms earn their keep.
 //   (e) OLS vs ridge: the 5-feature ridge is run through the same LOO and
 //       walk-forward protocols as the rejected alternative. On these 90
-//       peers the ridge wins LOO and single-split walk-forward but fails
-//       the rolling gate; the OLS (A2) passes all three v1.12 gates and
-//       ships — the comparison is reported, not hidden, so the choice
-//       can be checked.
+//       peers the ridge wins LOO but fails the rolling gate; the TVL-only
+//       OLS passes all three v1.12 gates and ships — the comparison is
+//       reported, not hidden, so the choice can be checked.
 //   (f) empirical range: the board's range is not the theory-normal +/-1.28
 //       sigma interval but the quantiles of the chosen model's own LOO
 //       residuals (P10/P25/P75/P90 in log10), with the measured share of peers
@@ -524,7 +532,7 @@ export interface ValueTermRow {
   name: string;
   miss: number;
   rmse: number;
-  /** LOO median miss of the model with this term added (for the two kept rows: the shipped model's own miss). */
+  /** LOO median miss of the model with this term added (for the shipped row: the shipped model's own miss). */
   wf_median_miss: number | null;
   /** Rolling 5-cut pooled median miss of the model with this term added. */
   wf_rolling_median_miss: number | null;
@@ -678,20 +686,23 @@ function walkForwardRollingStats(
 
 /** The honest validation of the value model, including the ridge comparison and the empirical range. */
 export function validateValueModel(peers: Peer[]): ValueValidationResult {
-  // Shipped model: OLS 2-param + shrunk category effect. The ridge is the
-  // rejected alternative, scored on the same three protocols.
-  const olsLoo = looStats(peers, [0, 1], fitOlsFromPeers);
+  // Shipped model: TVL-only OLS 2-param, no category effect. The ridge is
+  // the rejected alternative, scored on the same three protocols. The
+  // fitFn wrapper pins useCategory false so every shipped refit (LOO,
+  // walk-forward, rolling, bootstrap) scores the bare size curve.
+  const olsFitFn = (train: Peer[], cols?: number[]): RidgeFit => fitOlsFromPeers(train, cols ?? [0, 1], false);
+  const olsLoo = looStats(peers, [0, 1], olsFitFn);
   const ridgeLoo = looStats(peers, [0, 1, 2, 3, 4], fitRidgeFromPeers);
-  const olsWf = walkForwardStats(peers, fitOlsFromPeers);
+  const olsWf = walkForwardStats(peers, olsFitFn);
   const ridgeWf = walkForwardStats(peers, fitRidgeFromPeers);
-  const olsWfRolling = walkForwardRollingStats(peers, fitOlsFromPeers, [0, 1]);
+  const olsWfRolling = walkForwardRollingStats(peers, olsFitFn, [0, 1]);
   const ridgeWfRolling = walkForwardRollingStats(peers, fitRidgeFromPeers, [0, 1, 2, 3, 4]);
 
   const olsMiss = missFactor(median(olsLoo.errors.map((e) => Math.abs(e))));
   const ridgeMiss = missFactor(median(ridgeLoo.errors.map((e) => Math.abs(e))));
   const olsRmse = rmseOf(olsLoo.errors);
   const ridgeRmse = rmseOf(ridgeLoo.errors);
-  const fitFn = fitOlsFromPeers;
+  const fitFn = olsFitFn;
   const fit = fitFn(peers);
   const loo = olsLoo;
   const wf = olsWf;
@@ -724,10 +735,13 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
     p10_90: peers.length > 0 ? round4((100 * in1090) / peers.length) : 0,
   };
 
-  // (d) Evidence court: the bare size curve, the shipped model (+ category),
-  // and each candidate addition, each scored by LOO + both walk-forward
-  // protocols. An addition is kept only when it improves the LOO median miss
-  // AND at least one walk-forward protocol against the shipped model.
+  // (d) Evidence court, re-baselined on the shipped TVL-only model: the
+  // bare size curve IS the shipped model (row 1, kept); the category
+  // effect (row 2, the dropped A2 recipe) and each candidate addition are
+  // scored against it. Additions are fitted WITHOUT a category effect, so
+  // their tags answer "does this help the bare curve?", not "does this
+  // help A2?". An addition is kept only when it improves the LOO median
+  // miss AND at least one walk-forward protocol against the shipped model.
   const court = (
     name: string,
     cols: number[],
@@ -754,12 +768,13 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
   };
   const sizeOnly = court('log10(TVL)', [0, 1], false);
   const shipped = court('category effect', [0, 1], true);
-  const plusChains = court('log10(chain count)', [0, 1, 2], true);
-  const plusAge = court('log10(age_days + 1)', [0, 1, 3], true);
-  const plusGrowth = court('clamped change_7d / 100', [0, 1, 4], true);
-  // Each court row carries its own model's scores: the bare size curve, the
-  // shipped model (+ category effect), and each candidate addition on top of
-  // the shipped model. Tags follow the keep rule in the method string.
+  const plusChains = court('log10(chain count)', [0, 1, 2], false);
+  const plusAge = court('log10(age_days + 1)', [0, 1, 3], false);
+  const plusGrowth = court('clamped change_7d / 100', [0, 1, 4], false);
+  // Each court row carries its own model's scores: the shipped bare size
+  // curve, the category effect tested against it, and each candidate
+  // addition on top of the bare curve. Tags follow the keep rule in the
+  // method string, judged against the shipped model (sizeOnly).
   sizeOnly.row.tag = 'kept';
   const catKeeps =
     shipped.looMiss < sizeOnly.looMiss &&
@@ -767,9 +782,9 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
       shipped.wfRollingMiss !== null && sizeOnly.wfRollingMiss !== null && shipped.wfRollingMiss < sizeOnly.wfRollingMiss);
   shipped.row.tag = catKeeps ? 'kept' : 'dropped';
   const keepsAddition = (c: { looMiss: number; wfMiss: number | null; wfRollingMiss: number | null }): boolean =>
-    c.looMiss < shipped.looMiss &&
-    ((c.wfMiss !== null && shipped.wfMiss !== null && c.wfMiss < shipped.wfMiss) ||
-      (c.wfRollingMiss !== null && shipped.wfRollingMiss !== null && c.wfRollingMiss < shipped.wfRollingMiss));
+    c.looMiss < sizeOnly.looMiss &&
+    ((c.wfMiss !== null && sizeOnly.wfMiss !== null && c.wfMiss < sizeOnly.wfMiss) ||
+      (c.wfRollingMiss !== null && sizeOnly.wfRollingMiss !== null && c.wfRollingMiss < sizeOnly.wfRollingMiss));
   plusChains.row.tag = keepsAddition(plusChains) ? 'kept' : 'dropped';
   plusAge.row.tag = keepsAddition(plusAge) ? 'kept' : 'dropped';
   plusGrowth.row.tag = keepsAddition(plusGrowth) ? 'kept' : 'dropped';
@@ -808,7 +823,7 @@ export function validateValueModel(peers: Peer[]): ValueValidationResult {
       kept,
       dropped,
       total: kept.length + dropped.length,
-      method: 'Evidence court on the shipped OLS model: an addition (chains, age, growth) is kept only when it improves the leave-one-out median miss AND at least one of the two walk-forward protocols against the shipped model. The model is not changed by this check.',
+      method: 'Evidence court on the shipped TVL-only OLS model: the bare size curve is the shipped model and the baseline; an addition (chains, age, growth) or the category effect is kept only when it improves the leave-one-out median miss AND at least one of the two walk-forward protocols against that baseline. The model is not changed by this check.',
     },
   };
 
@@ -857,8 +872,12 @@ export interface Valuation {
   implied_p10_usd: number;
   implied_p90_usd: number;
   pred_log10: number;
-  /** The OLS size-curve log prediction before the category effect. */
+  /** The OLS size-curve log prediction. The shipped model has no category
+   *  effect, so this equals pred_log10; the field is kept so the board
+   *  schema stays stable. */
   size_log10: number;
+  /** Category effect: always 0 under the shipped TVL-only model (no
+   *  category adjustment). Kept in the schema so old readers still parse. */
   category_effect: number;
   growth_pct: number;
   age_days: number | null;
@@ -867,10 +886,12 @@ export interface Valuation {
 }
 
 /**
- * Confidence grade. A needs many same-category peers, complete data and a small
- * category effect; B needs a solid peer count; C is the default for thin peer
- * coverage or a missing field; D is for double-missing data or an extreme TVL
- * outside the traded peer range.
+ * Confidence grade. A needs many same-category peers and complete data; B
+ * needs a solid peer count; C is the default for thin peer coverage or a
+ * missing field; D is for double-missing data or an extreme TVL outside
+ * the traded peer range. The category-effect bar from earlier versions is
+ * gone: the shipped model has no category effect, so `catEffect` is
+ * always 0 and the check passes by construction.
  */
 export function confidenceOf(
   p: SnapshotProtocol,
@@ -918,7 +939,7 @@ export function nearestPeers(p: SnapshotProtocol, fit: RidgeFit, asOf: string): 
 }
 
 /**
- * Score one protocol: model prediction plus category effect, clamped, with an
+ * Score one protocol: the TVL-only model prediction, clamped, with an
  * EMPIRICAL range from the leave-one-out residual quantiles (P25-P75 for the
  * low/high band, P10-P90 for the wide band). When no quantiles are supplied
  * the theory-normal +/-1.28 sigma band is used instead, so the function still
@@ -1163,8 +1184,9 @@ export interface BoardRow {
   comparables: Comparable[];
   model: {
     pred_log10: number;
-    /** OLS size-curve log prediction before the category effect. */
+    /** OLS size-curve log prediction (equals pred_log10: the shipped model has no category effect). */
     size_log10: number;
+    /** Always 0 under the shipped TVL-only model. */
     category_effect: number;
     growth_pct: number;
     peer_category_count: number;
@@ -1255,7 +1277,7 @@ export interface RadarData {
   source: string;
   floor_usd: number;
   model_version: string;
-  /** OLS size curve (v1.7): intercept + slope on log10(TVL), with the shrunk category effect applied separately in the prediction. */
+  /** OLS size curve (v1.7): intercept + slope on log10(TVL). TVL-only — no category effect is applied anywhere in the prediction. */
   ols: {
     beta: number[];
     resid_sd: number;
@@ -1349,15 +1371,15 @@ export interface RadarData {
 }
 
 export const ASSUMPTIONS: string[] = [
-  'ASSUMPTION: a protocol that launches a token is valued at the median market multiple of its category peers, as fitted by ordinary least squares of log10(market cap) on log10(TVL) on traded protocols in this snapshot, plus a shrunk category effect.',
-  'ASSUMPTION: implied value is an estimate from TVL only, plus a shrunk category effect; it is not a prediction that a token will launch, or when.',
+  'ASSUMPTION: a protocol that launches a token is valued at the median market multiple of its category peers, as fitted by ordinary least squares of log10(market cap) on log10(TVL) on traded protocols in this snapshot — one size curve, no category adjustment.',
+  'ASSUMPTION: implied value is an estimate from TVL only, on a single size curve with no category adjustment; it is not a prediction that a token will launch, or when.',
   'ASSUMPTION: protocols with no listed_at date are scored as if 365 days old; protocols with no change_7d are scored as if 0% change.',
   'ASSUMPTION: the range is EMPIRICAL, not theory-normal: low/high are P25-P75 and the wide band P10-P90 of the chosen model\'s own leave-one-out residuals (log10), so the band is whatever the held-out errors actually were; the measured coverage of each band is reported in data.js, not assumed.',
   'ASSUMPTION: implied value is the EXPECTED value: value-if-launches (the regression estimate, as if a token launched at the fitted market multiple) multiplied by the token odds (the logistic probability this protocol records a token). A high value-if-launches with low odds ranks below a smaller launch with high odds.',
   'ASSUMPTION: token odds come from a logistic model fitted on protocols that could be ranked or already record a token and have a listing date; "records a token" means a gecko_id or symbol is recorded (a market cap of exactly 0 counts as missing, so no positive market cap is required); the family flag uses the same definition. Age is the first feature, so undated protocols cannot train it and are scored at 365 days when they have no listed_at, the same fallback as the value model.',
   'ASSUMPTION: farm plans describe on-chain actions that may qualify for a future distribution; no points program is claimed, because the snapshot carries no such field.',
   'ASSUMPTION: the early board is the top pre-token protocols below the $50M floor by TVL. 138 pass every filter; 22 further rows are pre-token below-floor protocols whose only exclusion was their category (bridge / liquid staking / CEX), counted separately as tier 2 — the versioned / wrapped / staked name filter is never relaxed.',
-  'ASSUMPTION: confidence A needs 12+ same-category traded peers, complete data and a small category effect; B needs 6+ peers. The largest category peer count in this snapshot is 15, so a higher bar would make A unreachable.',
+  'ASSUMPTION: confidence A needs 12+ same-category traded peers and complete data (the category effect is zero — the shipped model has no category adjustment — so no effect-size bar applies); B needs 6+ peers. The largest category peer count in this snapshot is 15, so a higher bar would make A unreachable.',
   'ASSUMPTION: confidence grades A-D measure data coverage (same-category peer count and field completeness), not confidence in the value itself. The 80% range is about 0.077x to 10.2x the point estimate, so neighbouring ranks are not statistically distinguishable by value alone.',
   'ASSUMPTION: a market cap of exactly 0 in the snapshot is treated as missing (no token recorded); the no-token test is mcap, gecko_id and symbol all absent after that normalisation.',
   'All values are model estimates, not financial advice and not a promise of any distribution.',
@@ -1607,9 +1629,9 @@ export function validationAssumptions(
   const shippedOdds = odds.terms[odds.shipped_stage]!;
   const rejectedOdds = odds.terms.filter((t) => t.tag === 'rejected').map((t) => t.name).join(', ');
   return [
-    `VALIDATION, computed from the snapshot's ${v.loo.n} traded peers — not assumed: leave-one-out ${value.model} refit (coefficients and category effects refit per peer) median miss x${v.loo.median_miss_factor}, mean absolute log10 error ${v.loo.mean_abs_log10_error}; ${wfText} (${wf.excluded_no_date} peers have no listed_at and are excluded from walk-forward); 80% range honesty ${v.range_honesty.in_range} of ${v.range_honesty.n} peers (${v.range_honesty.pct_in_range}%) fall inside their own leave-one-out 80% interval (a calibrated 80% interval lands near 80%).`,
+    `VALIDATION, computed from the snapshot's ${v.loo.n} traded peers — not assumed: leave-one-out ${value.model} refit (coefficients refit per peer) median miss x${v.loo.median_miss_factor}, mean absolute log10 error ${v.loo.mean_abs_log10_error}; ${wfText} (${wf.excluded_no_date} peers have no listed_at and are excluded from walk-forward); 80% range honesty ${v.range_honesty.in_range} of ${v.range_honesty.n} peers (${v.range_honesty.pct_in_range}%) fall inside their own leave-one-out 80% interval (a calibrated 80% interval lands near 80%).`,
     `VALIDATION, features kept ${v.terms.kept.length} of ${v.terms.total} (diagnostic only): ${v.terms.kept.join(', ') || 'none'}${v.terms.dropped.length > 0 ? `; dropped by the evidence court (adding them to the shipped OLS model did not improve the leave-one-out median miss AND a walk-forward protocol): ${v.terms.dropped.join(', ')}` : ''}. ${v.terms.method}`,
-    `VALIDATION, OLS vs ridge on the same leave-one-out / walk-forward protocol: OLS median miss x${value.loo_median_miss} (RMSE ${value.loo_rmse}), ridge x${value.ridge.loo_median_miss} (RMSE ${value.ridge.loo_rmse}); walk-forward OLS x${value.wf_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_median_miss ?? 'n/a'}; rolling 5-cut walk-forward OLS x${value.wf_rolling_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_rolling_median_miss ?? 'n/a'}. The shipped value model is ${value.model} (A2): the only one of the two that passes all three v1.12 gates (LOO ≤ x3.70, walk-forward ≤ x2.60, rolling ≤ x2.60) — the ridge wins LOO and single-split walk-forward but fails the rolling gate, so the comparison is reported, not hidden.`,
+    `VALIDATION, OLS vs ridge on the same leave-one-out / walk-forward protocol: OLS median miss x${value.loo_median_miss} (RMSE ${value.loo_rmse}), ridge x${value.ridge.loo_median_miss} (RMSE ${value.ridge.loo_rmse}); walk-forward OLS x${value.wf_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_median_miss ?? 'n/a'}; rolling 5-cut walk-forward OLS x${value.wf_rolling_median_miss ?? 'n/a'}, ridge x${value.ridge.wf_rolling_median_miss ?? 'n/a'}. The shipped value model is ${value.model} (TVL-only, no category effect): it passes all three v1.12 gates (LOO ≤ x3.70, walk-forward ≤ x2.60, rolling ≤ x2.60) — the ridge wins LOO but fails the rolling gate, so the comparison is reported, not hidden. Caveat: this win is on median miss; RMSE loses to the dropped A2 recipe on walk-forward (${value.wf_rmse} vs 0.9293) and rolling (${value.wf_rolling_rmse} vs 0.9334), the rolling win is pooled-median only (1 of 5 cuts won), and the best LOO overall is the A2s variant (x3.2479).`,
     `VALIDATION, empirical range from the ${value.model}'s own leave-one-out residuals (log10): P10 ${value.range.p10}, P25 ${value.range.p25}, P75 ${value.range.p75}, P90 ${value.range.p90}. Measured coverage: ${value.coverage.p25_75}% of peers fall inside P25-P75 (nominal 50%), ${value.coverage.p10_90}% inside P10-P90 (nominal 80%).`,
     `VALIDATION, token odds (logistic, ${odds.peer_count} peers, base rate ${odds.base_rate}): shipped stage ${odds.shipped_stage} (${shippedOdds.name}), out-of-fold AUC ${odds.auc_oof}, Brier ${odds.brier_oof} (base-rate Brier ${round4(odds.base_rate * (1 - odds.base_rate))}), walk-forward Brier ${odds.brier_wf} (AUC ${odds.wf_auc}), rolling 5-cut walk-forward Brier ${odds.brier_wf_rolling} (AUC ${odds.auc_wf_rolling}). A stage shipped only when its out-of-fold Brier fell AND its AUC rose against the last shipped stage; rejected: ${rejectedOdds || 'none'}. Rank ranges are P10-P90 over ${bootstrapRounds} seeded refits of both models (seed ${BOOTSTRAP_SEED}).`,
   ];
@@ -1839,7 +1861,7 @@ export function buildRadar(snapshot: Snapshot): {
         beta: [round4(fit.beta[0]!), round4(fit.beta[1]!)],
         se: (olsSe ?? []).map(round4),
         features: ['intercept', 'log10(TVL)'],
-        method: 'OLS standard errors: SE = sqrt(diag((X\'X)^-1) * sigma^2), sigma^2 from OLS residuals before the category effect (exact for OLS)',
+        method: 'OLS standard errors: SE = sqrt(diag((X\'X)^-1) * sigma^2), sigma^2 from OLS residuals (exact for OLS)',
         df: valuePeers.length - 2,
       },
       odds: {

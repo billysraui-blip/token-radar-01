@@ -63,17 +63,16 @@ function solve(aIn, bIn) {
 function sig(z) { return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z)))); }
 function fnv(str) { var h = 0x811c9dc5, i; for (i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); }
 function fitOLS(peers) {
- var beta = [0, 0.5], W = 2 / Math.LN10, a, b;
+ var beta = [0, 0.5], a, b;
  if (peers.length >= 10) {
   var xtx = [[0, 0], [0, 0]], xty = [0, 0];
   peers.forEach(function (p) { var x = [1, p.x[1]]; for (a = 0; a < 2; a++) { xty[a] += x[a] * p.y; for (b = 0; b < 2; b++) xtx[a][b] += x[a] * x[b]; } });
   beta = solve(xtx, xty);
  }
- var res = peers.map(function (p) { return { c: p.c, r: Math.max(-W, Math.min(W, p.y - (beta[0] + beta[1] * p.x[1]))) }; });
- var gm = median(res.map(function (o) { return o.r; })) || 0, byCat = {}, catFx = {};
- res.forEach(function (o) { (byCat[o.c] = byCat[o.c] || []).push(o.r); });
- Object.keys(byCat).forEach(function (c) { var n = byCat[c].length; catFx[c] = gm + (n / (n + 40)) * (median(byCat[c]) - gm); });
- return { beta: beta, catFx: catFx, gm: gm };
+ // TVL-only: one size curve, no category effect — catFx stays empty and the
+ // global median 0, so every row is scored on the bare curve, like the
+ // server fit. The empty map keeps the call sites unchanged.
+ return { beta: beta, catFx: {}, gm: 0 };
 }
 function odRaw(p) {
  return [log10(p.age + 1), log10(Math.max(p.tvl, 1e-9)) - 8, Math.max(-60, Math.min(120, p.chg == null ? 0 : p.chg)) / 100, p.fam, log10(Math.max(1, p.nCh)), p.slugLen / 20];
@@ -257,7 +256,7 @@ function renderValidation() {
  var vse = (cv && Array.isArray(cv.se)) ? cv.se : null;
  function bs(i) { var v = b[i].toFixed(2); return v + ((vse && typeof vse[i] === 'number') ? ' ± ' + vse[i].toFixed(2) : ''); }
  var f = 'Implied = if-launches × odds.';
- if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) + category effect · R² ' + (typeof ol.r2 === 'number' ? ol.r2.toFixed(4) : '—') + ' · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
+ if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) · R² ' + (typeof ol.r2 === 'number' ? ol.r2.toFixed(4) : '—') + ' · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
  $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f);
 }
 function collectOptions() {
@@ -418,7 +417,7 @@ function ladderHtml(r) {
  var s = '<h3>How the figure is made</h3><div class="lad">'
   + bar('TVL', r.tvl_usd, fmtUsd(r.tvl_usd))
   + bar('Size curve', rg, '×' + (rg / r.tvl_usd).toFixed(3) + ' · ' + fmtUsd(rg))
-  + bar('Category', ifl, '×' + Math.pow(10, ce).toFixed(2) + ' · ' + fmtUsd(ifl))
+  + bar('Category (none)', ifl, '×' + Math.pow(10, ce).toFixed(2) + ' · ' + fmtUsd(ifl))
   + bar('Token odds', r.implied_value_usd, '×' + (od === null ? '—' : od.toFixed(2)) + ' · ' + fmtUsd(r.implied_value_usd))
   + '</div><p class="fn" style="margin-top:6px">Log scale. R² ' + (typeof m.r2 === 'number' ? m.r2.toFixed(2) : '—') + ' · cat peers ' + (m.peer_category_count || 0) + ' · AUC ' + (DATA.odds && typeof DATA.odds.auc_oof === 'number' ? DATA.odds.auc_oof.toFixed(3) : '—') + '.</p>';
  var oc = r.odds_components;
@@ -572,9 +571,9 @@ function courtsHtml(which) {
   var cv2 = (DATA.coefficients && DATA.coefficients.value) || null;
   function vix(name) { return (cv2 && Array.isArray(cv2.features)) ? cv2.features.indexOf(name) : -1; }
   var cov = (DATA.value && DATA.value.coverage) || {}, rh = (DATA.validation && DATA.validation.range_honesty) || null;
-  return tbl('Value terms — 90 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
-   vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_median_miss === 'number' ? t.wf_median_miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + (t.tag === 'kept' ? 'kept — helps' : t.tag === 'dropped' ? 'dropped — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
-  + '<p class="fn">Sequential additions; kept if LOO + a WF protocol improve. β ± SE: OLS SEs, df 88.</p>'
+  return tbl('Value terms — 90 peers', [{ t: 'Term' }, { t: 'LOO miss', n: 1 }, { t: 'WF miss', n: 1 }, { t: 'Rolling', n: 1 }, { t: 'RMSE', n: 1 }, { t: 'β ± SE', n: 1 }, { t: 'Tag' }],
+   vt.map(function (t) { return '<tr><td>' + esc(t.name || '') + '</td><td class="num">×' + (typeof t.miss === 'number' ? t.miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_median_miss === 'number' ? t.wf_median_miss.toFixed(2) : '—') + '</td><td class="num">×' + (typeof t.wf_rolling_median_miss === 'number' ? t.wf_rolling_median_miss.toFixed(2) : '—') + '</td><td class="num">' + (typeof t.rmse === 'number' ? t.rmse.toFixed(3) : '—') + '</td><td class="num">' + bse(cv2, vix(t.name)) + '</td><td>' + (t.tag === 'kept' ? 'kept — helps' : t.tag === 'dropped' ? 'dropped — no gain' : esc(t.tag || '')) + '</td></tr>'; }).join(''))
+  + '<p class="fn">Terms vs the shipped TVL-only curve; kept if LOO + a WF protocol improve. Rolling = pooled 5-cut WF. β ± SE: OLS SEs, df 88.</p>'
   + tbl('Range honesty', [{ t: 'Band' }, { t: 'Stated', n: 1 }, { t: 'Measured', n: 1 }],
    '<tr><td>P25–P75 band</td><td class="num">50%</td><td class="num">' + Math.round(cov.p25_75 || 0) + '%</td></tr>'
    + '<tr><td>P10–P90 band</td><td class="num">80%</td><td class="num">' + Math.round(cov.p10_90 || 0) + '%</td></tr>'
@@ -622,7 +621,7 @@ function showMethod() {
   + '.</p>';
  var cal = calibSvg();
  $('method-body').innerHTML =
-  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL + category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.29, rolling ×2.25, LOO ×3.67. Ridge wins LOO ×3.31 and WF ×2.17 but fails rolling ×3.04; OLS passes all three gates, so OLS ships.</p>'
+  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL, no category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.14, rolling ×2.03, LOO ×3.62. Ridge wins LOO ×3.31 but fails rolling ×3.04; OLS passes all three gates, so OLS ships.</p>'
   + '<div class="m2"><div>'
   + courtsHtml('value')
   + valueScatter()
@@ -638,7 +637,7 @@ function showMethod() {
   + '<strong>FARM</strong>: net/h &ge; $25 and net clears carry; '
   + '<strong>MARGINAL</strong>: net &gt; 0; else <strong>SKIP</strong>. '
   + 'At $150/$100/$50: ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
-  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.86 log10. Rows in the 7 dropped categories use the global fallback ×0.9994, not a fitted effect.</p>'
+  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10. One size curve for every row — no category adjustment. Win is on median miss only: RMSE loses to A2 on WF (0.934 vs 0.929) and rolling (0.952 vs 0.933); the rolling win is pooled-median only (1 of 5 cuts won); best LOO is A2s ×3.25, not this model.</p>'
   ;
 }
 function setView(v) {
