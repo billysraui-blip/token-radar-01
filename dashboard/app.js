@@ -221,7 +221,7 @@ function renderSummary() {
  var cov = (DATA.value && DATA.value.coverage) || {};
  var wf = (DATA.validation && DATA.validation.walk_forward) || {}, wfr = (DATA.validation && DATA.validation.walk_forward_rolling) || {};
  var cards = [
-  ['WF miss', '×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—'), '90 priced peers · rolling ×' + (typeof wfr.pooled_median_miss_factor === 'number' ? wfr.pooled_median_miss_factor.toFixed(2) : '—')],
+  ['Median WF miss', '×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—'), '90 priced peers · rolling ×' + (typeof wfr.pooled_median_miss_factor === 'number' ? wfr.pooled_median_miss_factor.toFixed(2) : '—')],
   ['Range honesty', Math.round(cov.p25_75 || 0) + '% / ' + Math.round(cov.p10_90 || 0) + '%', 'P25–P75 / P10–P90'],
   ['Token odds', od && typeof od.auc_oof === 'number' ? 'AUC ' + od.auc_oof.toFixed(3) : 'no odds model', od && typeof od.brier_oof === 'number' ? 'Brier ' + od.brier_oof.toFixed(3) + ' · WF ' + od.brier_wf.toFixed(3) : ''],
   ['Terms shipped', vs + '/' + vt.length + ' value · ' + ok + '/' + (ot.length - 1) + ' odds', 'kept = helps, not shipped'],
@@ -245,8 +245,8 @@ function renderAcct() {
  var early = ROWS.filter(function (r) { return r.tvl_usd < 5e7; }).sort(function (a, b) { return b.tvl_usd - a.tvl_usd; }).slice(0, 2);
  el.innerHTML = '<p><strong>' + tot + ' protocols = ' + ROWS.length + ' ranked + ' + tok + ' live-token + ' + set + ' set aside</strong> · set aside: 92 above floor · 36 category · 9 versioned · 5 wrapped</p>'
   + '<div class="acct-bar"><i style="width:' + pc(ROWS.length) + '%;background:var(--accent)"></i><i style="width:' + pc(tok) + '%;background:var(--teal)"></i><i style="width:' + pc(set) + '%;background:var(--red)"></i></div>'
-  + '<p style="margin-top:4px">Never ranked: 92 above the $50M floor outside the 40-row watchlist — reasons in order — ' + top.map(function (l) { return esc(l.name) + ' ' + fmtUsd(l.tvl); }).join(', ') + '…</p>'
-  + '<p style="margin-top:2px">Ranked, not on the watchlist: 160 below the $50M floor — largest ' + early.map(function (r) { return esc(r.name) + ' ' + fmtUsd(r.tvl_usd); }).join(', ') + '. No odds step-down for tier 2.</p>';
+  + '<p style="margin-top:4px">Never ranked: 92 above the $50M floor outside the 40-row watchlist — largest first — ' + top.map(function (l) { return esc(l.name) + ' ' + fmtUsd(l.tvl); }).join(', ') + '…</p>'
+  + '<p style="margin-top:2px">Ranked, not on the watchlist: 160 below the $50M floor — largest ' + early.map(function (r) { return esc(r.name) + ' ' + fmtUsd(r.tvl_usd); }).join(', ') + '.</p>';
 }
 function renderValidation() {
  var ol = DATA.ols || {}, b = Array.isArray(ol.beta) ? ol.beta : [];
@@ -255,7 +255,7 @@ function renderValidation() {
  function bs(i) { var v = b[i].toFixed(2); return v + ((vse && typeof vse[i] === 'number') ? ' ± ' + vse[i].toFixed(2) : ''); }
  var f = 'Implied = if-launches × odds.';
  var wf = (DATA.validation && DATA.validation.walk_forward) || {};
- var claim = 'fitted on ' + (ol.peer_count || 90) + ' live-token peers; walk-forward miss ×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—');
+ var claim = 'fitted on ' + (ol.peer_count || 90) + ' live-token peers; median walk-forward miss ×' + (typeof wf.median_miss_factor === 'number' ? wf.median_miss_factor.toFixed(2) : '—');
  if (b.length === 2) f = 'log10(mcap) = ' + bs(0) + ' + ' + bs(1) + '·log10(TVL) · ×' + (typeof ol.multiple_at_100m === 'number' ? ol.multiple_at_100m.toFixed(3) : '—') + ' @ $100M TVL';
  $('valid-strip').innerHTML = '<strong>Model</strong> — ' + esc(f) + ' · <strong>' + esc(claim) + '</strong>';
 }
@@ -335,7 +335,7 @@ function renderBoard() {
  $('count').textContent = sorted.length + '/' + ROWS.length + ' rows';
  var sumImpl = 0, farmN = 0, nphs = [];
  sorted.forEach(function (r) { sumImpl += r.implied_value_usd || 0; var e = econOf(r); nphs.push(e.netPerHour); if (e.verdict === 'FARM') farmN++; });
- $('agg').innerHTML = 'Implied <b>' + fmtUsd(sumImpl) + '</b> · Median net <b>' + fmtPerHour(median(nphs)) + '</b> · FARM <b>' + farmN + '</b>';
+ $('agg').innerHTML = 'Implied <b>' + fmtUsd(sumImpl) + '</b> · Median net/h <b>' + fmtPerHour(median(nphs)).slice(0, -2) + ' pre-carry</b> · FARM <b>' + farmN + '</b>';
  var hero = $('farm-hero');
  if (hero) {
   if (farmView) {
@@ -623,7 +623,7 @@ function showMethod() {
   + '.</p>';
  var cal = calibSvg();
  $('method-body').innerHTML =
-  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL, no category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.14, rolling ×2.03, LOO ×3.62. Ridge wins LOO (×3.31) but fails rolling ×3.04; best LOO overall is A2s ×3.25. OLS passes all three gates, so OLS ships.</p>'
+  '<p>Implied = <strong>OLS</strong> (log<sub>10</sub> mcap from log<sub>10</sub> TVL, no category effect) × <strong>token odds</strong>. 90 priced peers: WF ×2.14, rolling ×2.03, LOO ×3.62. Ridge ×3.31 fails rolling ×3.04; best LOO overall A2s ×3.25. OLS ships (LOO ×3.62 / WF ×2.14 / rolling ×2.03; gates ×3.70 / ×2.60 / ×2.60).</p>'
   + '<div class="m2"><div>'
   + courtsHtml('value')
   + valueScatter()
@@ -637,9 +637,9 @@ function showMethod() {
   + ((DATA.selection && DATA.selection.early_tier2_category_relaxed) || 22) + ' of 200 rows are tier 2 (category filter only).</p>'
   + '<h3>Farm economics</h3><p>Allocation = 7.5% &times; implied &times; deposit &divide; TVL; deposit 0.02% of TVL (cap $10K, floor $10); gas 18 tx; 2.5-5 h, 12 wks; carry 4%/12 wks. '
   + '<strong>FARM</strong>: net/h &ge; $25 and net clears carry; '
-  + '<strong>MARGINAL</strong>: net &gt; 0; else <strong>SKIP</strong>. '
+  + '<strong>MARGINAL</strong>: net/h &gt; 0; else <strong>SKIP</strong>. '
   + 'At the $150/$100/$50 min. test position (TVL ≥$1B / $100M–$1B / <$100M): ' + (function (c) { return 'SKIP ' + c.SKIP + ' / MARGINAL ' + c.MARGINAL + ' / FARM ' + c.FARM; })(DATA.economics && DATA.economics.min_position_verdict_counts || { SKIP: 174, MARGINAL: 26, FARM: 0 }) + '.</p>'
-  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10. One size curve, no category adjustment. Win is on median miss only: RMSE loses to A2 on WF (0.934 vs 0.929) and rolling (0.952 vs 0.933); the rolling win is pooled-median only (1 of 5 cuts won); best LOO is A2s ×3.25, not this model.</p>'
+  + '<h3>Limitations</h3><p>TVL is not value: bridges price below the line. Residual SD ~0.87 log10. One size curve, no category adjustment. Win is on median miss only: RMSE loses to A2 on WF (0.934 vs 0.929) and rolling (0.952 vs 0.933); the rolling win is pooled-median only (1 of 5 cuts won).</p>'
   ;
 }
 function setView(v) {
